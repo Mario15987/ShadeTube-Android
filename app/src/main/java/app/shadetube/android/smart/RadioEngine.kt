@@ -417,7 +417,7 @@ class RadioEngine(
         val picked = mutableListOf<Track>()
         val usedArtists = HashSet<String>()
         for (t in tracks) {
-            val artistKey = t.artists.firstOrNull()?.name?.lowercase().orEmpty()
+            val artistKey = t.artists.firstOrNull()?.name?.lowercase(java.util.Locale.ROOT).orEmpty()
             if (artistKey.isEmpty() || usedArtists.add(artistKey)) {
                 picked.add(t)
                 if (picked.size >= maxSeeds) return picked

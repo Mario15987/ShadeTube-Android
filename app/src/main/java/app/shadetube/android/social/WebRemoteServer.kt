@@ -114,7 +114,7 @@ class WebRemoteServer(
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
                 val c = line.indexOf(':')
-                if (c > 0) headers[line.substring(0, c).trim().lowercase()] = line.substring(c + 1).trim()
+                if (c > 0) headers[line.substring(0, c).trim().lowercase(java.util.Locale.ROOT)] = line.substring(c + 1).trim()
             }
             val contentLen = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 65_536) ?: 0
             val bodyChars = CharArray(contentLen)

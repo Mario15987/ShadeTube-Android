@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -22,10 +23,14 @@ import app.shadetube.android.youtube.SponsorBlockClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "shadetube_settings")
 
@@ -87,7 +92,49 @@ data class AppSettings(
 class SettingsRepository(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val startupLocaleDecision: StartupLocaleDecision = LocaleBootstrapStore.loadAndGuardStartup(context)
+
+    @Volatile
+    private var forceResetLanguageAfterCrash: Boolean = startupLocaleDecision.recoveredFromCrash
+
+    @Volatile
+    private var lastHealedRawLanguage: String? = null
+
+    private val _localeFallbackNotice = MutableStateFlow(
+        when {
+            startupLocaleDecision.recoveredFromCrash -> LocaleFallbackNotice(
+                requestedLanguage = startupLocaleDecision.brokenValue.orEmpty(),
+                fallbackLanguage = AppLanguage.SYSTEM,
+                reason = startupLocaleDecision.reason ?: "previous_startup_crash",
+            )
+            startupLocaleDecision.wasCorrupted -> LocaleFallbackNotice(
+                requestedLanguage = startupLocaleDecision.brokenValue.orEmpty(),
+                fallbackLanguage = AppLanguage.SYSTEM,
+                reason = startupLocaleDecision.reason ?: "corrupted_saved_locale",
+            )
+            else -> null
+        },
+    )
+    val localeFallbackNotice: StateFlow<LocaleFallbackNotice?> = _localeFallbackNotice.asStateFlow()
+
+    init {
+        if (startupLocaleDecision.recoveredFromCrash || startupLocaleDecision.wasCorrupted) {
+            scope.launch {
+                runCatching {
+                    context.settingsDataStore.edit { it[KEY_LANGUAGE] = AppLanguage.SYSTEM.name }
+                }.onFailure { err ->
+                    SafeFormat.safeLogE("ShadeTubeSettings", "Failed to persist safe SYSTEM language reset", err)
+                }
+                forceResetLanguageAfterCrash = false
+            }
+        }
+    }
+
     val settings: StateFlow<AppSettings> = context.settingsDataStore.data
+        .catch { err ->
+            SafeFormat.safeLogE("ShadeTubeSettings", "DataStore read error; using safe default preferences", err)
+            emit(emptyPreferences())
+        }
         .map { prefs ->
             val rawBands = prefs[KEY_EQ_BANDS]?.split(',')
                 ?.mapNotNull { it.toFloatOrNull()?.coerceIn(-12f, 12f) }
@@ -106,6 +153,39 @@ class SettingsRepository(private val context: Context) {
                 rawSbCats.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             }
 
+            val rawLanguage = prefs[KEY_LANGUAGE]
+            val resolvedLanguage = if (forceResetLanguageAfterCrash) {
+                AppLanguage.SYSTEM
+            } else {
+                val parsed = LocaleSafety.parseStoredLanguage(rawLanguage)
+                if (parsed.wasCorrupted) {
+                    if (lastHealedRawLanguage != rawLanguage) {
+                        lastHealedRawLanguage = rawLanguage
+                        SafeFormat.safeLogW(
+                            "ShadeTubeSettings",
+                            "Corrupted persisted language '$rawLanguage'; auto-healing to SYSTEM",
+                        )
+                        _localeFallbackNotice.value = LocaleFallbackNotice(
+                            requestedLanguage = rawLanguage.orEmpty(),
+                            fallbackLanguage = AppLanguage.SYSTEM,
+                            reason = "corrupted_datastore_locale",
+                        )
+                        LocaleBootstrapStore.saveValidatedLanguage(context, AppLanguage.SYSTEM)
+                        scope.launch {
+                            runCatching {
+                                context.settingsDataStore.edit { it[KEY_LANGUAGE] = AppLanguage.SYSTEM.name }
+                            }
+                        }
+                    }
+                    AppLanguage.SYSTEM
+                } else {
+                    if (rawLanguage != null) {
+                        LocaleBootstrapStore.syncSavedLanguageWithoutDisarming(context, parsed.language)
+                    }
+                    parsed.language
+                }
+            }
+
             AppSettings(
                 themeMode = prefs[KEY_THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.AMOLED,
                 dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
@@ -114,8 +194,7 @@ class SettingsRepository(private val context: Context) {
                 catalogPreference = prefs[KEY_CATALOG]?.let { runCatching { CatalogPreference.valueOf(it) }.getOrNull() }
                     ?: CatalogPreference.AUTO,
                 audioCacheLimitMb = prefs[KEY_CACHE_LIMIT_MB] ?: 512,
-                appLanguage = prefs[KEY_LANGUAGE]?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
-                    ?: AppLanguage.SYSTEM,
+                appLanguage = resolvedLanguage,
                 altSourceMode = prefs[KEY_ALT_SOURCE]?.let { runCatching { AltSourceMode.valueOf(it) }.getOrNull() }
                     ?: AltSourceMode.OFF,
                 altSourceCustomUrl = prefs[KEY_ALT_CUSTOM_URL] ?: "",
@@ -169,7 +248,7 @@ class SettingsRepository(private val context: Context) {
                 skippedUpdateVersion = prefs[KEY_SKIPPED_UPDATE_VER] ?: "",
             )
         }
-        .stateIn(scope, SharingStarted.Eagerly, AppSettings())
+        .stateIn(scope, SharingStarted.Eagerly, AppSettings(appLanguage = startupLocaleDecision.language))
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.settingsDataStore.edit {
@@ -266,8 +345,49 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_CACHE_LIMIT_MB] = limitMb }
     }
 
-    suspend fun setAppLanguage(language: AppLanguage) {
+    /**
+     * Validates a candidate language (locale tag, core string resources, format templates,
+     * and i18n catalog) BEFORE persisting it so an invalid or broken language cannot break
+     * the current session or next startup.
+     */
+    suspend fun setAppLanguage(
+        language: AppLanguage,
+        i18n: I18nManager? = null,
+    ): LocaleValidationResult {
+        val validation = LocaleSafety.validateLanguageForSwitch(context, language, i18n)
+        if (validation is LocaleValidationResult.Invalid) {
+            SafeFormat.safeLogE(
+                "ShadeTubeSettings",
+                "Rejected switching to language ${language.name}: ${validation.reason}",
+            )
+            return validation
+        }
+        forceResetLanguageAfterCrash = false
+        lastHealedRawLanguage = null
+        LocaleBootstrapStore.saveValidatedLanguage(context, language)
         context.settingsDataStore.edit { it[KEY_LANGUAGE] = language.name }
+        return validation
+    }
+
+    suspend fun revertLanguageToSafeFallback(requested: AppLanguage, reason: String) {
+        SafeFormat.safeLogE(
+            "ShadeTubeSettings",
+            "Reverting language ${requested.name} to SYSTEM due to runtime error: $reason",
+        )
+        forceResetLanguageAfterCrash = false
+        LocaleBootstrapStore.saveValidatedLanguage(context, AppLanguage.SYSTEM)
+        runCatching {
+            context.settingsDataStore.edit { it[KEY_LANGUAGE] = AppLanguage.SYSTEM.name }
+        }
+        _localeFallbackNotice.value = LocaleFallbackNotice(
+            requestedLanguage = requested.name,
+            fallbackLanguage = AppLanguage.SYSTEM,
+            reason = reason,
+        )
+    }
+
+    fun dismissLocaleFallbackNotice() {
+        _localeFallbackNotice.value = null
     }
 
     suspend fun setAltSourceMode(mode: AltSourceMode) {

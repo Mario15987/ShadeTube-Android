@@ -10,6 +10,7 @@ import app.shadetube.android.core.AppUpdater
 import app.shadetube.android.core.HomeLayoutStore
 import app.shadetube.android.core.HttpClient
 import app.shadetube.android.core.I18nManager
+import app.shadetube.android.core.LocaleSafety
 import app.shadetube.android.core.ProxyConfig
 import app.shadetube.android.core.SecureStore
 import app.shadetube.android.core.SettingsRepository
@@ -156,13 +157,18 @@ class AppContainer(context: Context) {
     init {
         lyrics.spotifyTokenProvider = { spotifySession.api.currentAccessToken().takeIf { it.isNotEmpty() } }
         lyrics.localFilePathProvider = { trackId -> downloadManager.getCompletedFile(trackId) }
+        runCatching {
+            val initialLang = settings.settings.value.appLanguage
+            java.util.Locale.setDefault(LocaleSafety.resolveTargetLocale(initialLang))
+            i18n.setLanguage(initialLang)
+        }
         appScope.launch { queueManager.loadAll() }
         appScope.launch { contentFilters.refreshAiBlocklistIfStale() }
         appScope.launch { updater.checkIfDue() }
         appScope.launch {
             settings.settings.collect { s ->
                 http.applyProxy(buildProxyConfig())
-                i18n.setLanguage(s.appLanguage)
+                runCatching { i18n.setLanguage(s.appLanguage) }
                 queueManager.setEndlessRadio(s.autoplayEnabled)
             }
         }

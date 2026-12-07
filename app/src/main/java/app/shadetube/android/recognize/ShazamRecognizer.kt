@@ -79,8 +79,8 @@ class ShazamRecognizer(private val http: HttpClient) {
         val sigBytes = buildSignatureBytes(pcm)
         val sigB64 = Base64.getEncoder().encodeToString(sigBytes)
         val durationMs = (pcm.size * 1000L) / SAMPLE_RATE
-        val u1 = UUID.randomUUID().toString().uppercase()
-        val u2 = UUID.randomUUID().toString().uppercase()
+        val u1 = UUID.randomUUID().toString().uppercase(java.util.Locale.ROOT)
+        val u2 = UUID.randomUUID().toString().uppercase(java.util.Locale.ROOT)
         val url = "https://amp.shazam.com/discovery/v5/en-US/US/iphone/-/tag/$u1/$u2?sync=true&webv3=true&sampling=true&connected=&shazamapiversion=v3&sharehub=true&video=v3"
 
         val payload = buildJsonObject {

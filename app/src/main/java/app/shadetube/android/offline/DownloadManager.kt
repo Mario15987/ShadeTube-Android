@@ -204,7 +204,7 @@ class DownloadManager(
                 // Step 3: Build destination Artist/Album/Track - Title.ext
                 val artistDir = sanitizePathPart(track.artists.firstOrNull()?.name ?: "Unknown Artist")
                 val albumDir = sanitizePathPart(track.album.name.ifBlank { "Singles" })
-                val numPrefix = if (track.trackNumber > 0) "%02d - ".format(track.trackNumber) else ""
+                val numPrefix = if (track.trackNumber > 0) "%02d - ".format(java.util.Locale.US, track.trackNumber) else ""
                 val baseName = sanitizePathPart("$numPrefix${track.name}")
                 val targetFolder = File(File(rootDir, artistDir), albumDir).apply { mkdirs() }
 
@@ -243,7 +243,7 @@ class DownloadManager(
                             val mm = line.timeMs / 60_000
                             val ss = (line.timeMs % 60_000) / 1000
                             val cs = (line.timeMs % 1000) / 10
-                            "[%02d:%02d.%02d]%s".format(mm, ss, cs, line.text)
+                            "[%02d:%02d.%02d]%s".format(java.util.Locale.US, mm, ss, cs, line.text)
                         }
                     } else {
                         data.lines.joinToString("\n") { it.text }

@@ -1,6 +1,6 @@
 # ShadeTube Android
 
-[![Version](https://img.shields.io/badge/version-0.16.1-DDFF47?style=flat-square&labelColor=0B0B0B)](https://github.com/Mario15987/ShadeTube-Android/releases/tag/v0.16.1)
+[![Version](https://img.shields.io/badge/version-0.16.2-DDFF47?style=flat-square&labelColor=0B0B0B)](https://github.com/Mario15987/ShadeTube-Android/releases/tag/v0.16.2)
 [![Android](https://img.shields.io/badge/Android-10%2B%20(API%2029–35)-1ED760?style=flat-square&labelColor=0B0B0B)](#установка)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-88C0D0?style=flat-square&labelColor=0B0B0B)](#сборка-из-исходников)
 [![License](https://img.shields.io/badge/License-BSD--4--Clause-A69E93?style=flat-square&labelColor=0B0B0B)](LICENSE)
@@ -48,7 +48,17 @@
 
 ---
 
-## Что нового в v0.16.1
+## Что нового в v0.16.2
+
+- **Исправлено падение при запуске после смены языка**: устранена критическая ошибка в `MainActivity`, из-за которой выбор любого языка кроме «Как в системе» подменял `LocalContext` на `ContextImpl` (теряя `ActivityResultRegistryOwner` и роняя приложение при старте). Внедрена `Activity`-совместимая обёртка `LocalizedContextWrapper` с корректной передачей `LocalContext`, `LocalResources`, `LocalConfiguration`, `LocalActivityResultRegistryOwner` и `LocalOnBackPressedDispatcherOwner`.
+- **Безопасный fallback и защита локалей (`LocaleSafety`)**:
+  - Автоматический откат к системному языку / английскому при нехватке переводов, ошибке загрузки JSON-каталога или некорректном коде локали с записью в лог и понятным уведомлением в интерфейсе.
+  - Предпроверка языка **до сохранения** в Настройках — некорректный или повреждённый язык больше не записывается в конфиг.
+  - Двухфазная защита от краш-лупа при старте (`LocaleBootstrapStore`) и автоматическое восстановление повреждённого значения языка в DataStore.
+  - Безопасное форматирование (`SafeFormat`) и исправление локале-зависимых вызовов (`Locale.ROOT` / `Locale.US`) в парсерах и протоколах (включая корректную работу под турецкой локалью `tr-TR`).
+  - Добавлено 6 регрессионных тестов локализации (`LocaleSafetyTest`, включая проверку всех `res/values*/strings.xml`).
+
+### В предыдущем обновлении (v0.16.1)
 
 - **Явный запуск «Радио»**: добавлено действие «Запустить радио» в контекстное меню каждого трека, а также в контекстные меню и на страницы **артистов, альбомов и плейлистов** (включая Медиатеку и Поиск).
 - **Умный подбор похожих треков**: добавлен движок `RadioEngine` с официальным Spotify `inspiredby-mix`, YouTube Music Automix, расширением по похожим артистам и полной фильтрацией (чёрный список, Snooze 30 дней, Skip Explicit, фильтр AI-артистов, заблокированные жанры и соблюдение приватной сессии).
@@ -108,7 +118,7 @@
 - **Язык и UI**: Kotlin 2.4, Jetpack Compose (Material 3, Edge-to-Edge, 120 Гц), Coroutines / Flow
 - **Медиа и звук**: AndroidX Media3 (`ExoPlayer`, `MediaLibraryService`, кастомный float32/double64 DSP)
 - **Хранение и сеть**: Room (SQLite + KSP), DataStore Preferences, Android Keystore, OkHttp 5, Coil 3, `kotlinx.serialization`
-- **Тесты**: 48 модульных тестов, покрывающих все 6 фаз (DSP/Media3 pipeline, Radio & Autoplay, TagWriter, парсеры RSS/TTML/KRC/YRC, PoW, AudioAligner, Camelot/SmartReorder, RuleLists, AES-GCM/ECDH JamCrypto, Shazam, Theme Studio WCAG, HomeLayout, CLDR i18n, SemVer Updater).
+- **Тесты**: 54 модульных теста, покрывающих все 6 фаз (DSP/Media3 pipeline, Radio & Autoplay, LocaleSafety & i18n, TagWriter, парсеры RSS/TTML/KRC/YRC, PoW, AudioAligner, Camelot/SmartReorder, RuleLists, AES-GCM/ECDH JamCrypto, Shazam, Theme Studio WCAG, HomeLayout, CLDR i18n, SemVer Updater).
 
 Подробная архитектурная спецификация и чек-лист портирования находятся в [ANDROID_ROADMAP.md](ANDROID_ROADMAP.md).
 
@@ -117,7 +127,7 @@
 ## Установка
 
 1. Перейдите в раздел **[Releases](https://github.com/Mario15987/ShadeTube-Android/releases/latest)**.
-2. Для быстрой установки на **Samsung Galaxy S25 Ultra** (или любое устройство Android 10+ `arm64-v8a`) скачайте готовый подписанный `ShadeTube-0.16.1-debug.apk` (или подпишите компактный R8 `ShadeTube-0.16.1-arm64-v8a-release-unsigned.apk` своим ключом).
+2. Для быстрой установки на **Samsung Galaxy S25 Ultra** (или любое устройство Android 10+ `arm64-v8a`) скачайте готовый подписанный `ShadeTube-0.16.2-debug.apk` (или подпишите компактный R8 `ShadeTube-0.16.2-arm64-v8a-release-unsigned.apk` своим ключом).
 3. Разрешите установку из неизвестных источников и установите APK.
 
 ---

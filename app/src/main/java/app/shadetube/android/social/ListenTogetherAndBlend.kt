@@ -466,13 +466,13 @@ object BlendEngine {
      * Deterministic taste-match score (0..100%) and alternating interleaved track merge between two peers.
      */
     fun mergeProfiles(a: BlendTasteProfile, b: BlendTasteProfile): BlendResult {
-        val artistsA = a.topArtists.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
-        val artistsB = b.topArtists.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val artistsA = a.topArtists.map { it.trim().lowercase(java.util.Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+        val artistsB = b.topArtists.map { it.trim().lowercase(java.util.Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
         val sharedArtistsLower = artistsA.intersect(artistsB)
         val unionArtists = artistsA.union(artistsB)
 
-        val tracksA = a.topTracks.map { "${it.artistLine.lowercase()}|${it.name.lowercase()}" }.toSet()
-        val tracksB = b.topTracks.map { "${it.artistLine.lowercase()}|${it.name.lowercase()}" }.toSet()
+        val tracksA = a.topTracks.map { "${it.artistLine.lowercase(java.util.Locale.ROOT)}|${it.name.lowercase(java.util.Locale.ROOT)}" }.toSet()
+        val tracksB = b.topTracks.map { "${it.artistLine.lowercase(java.util.Locale.ROOT)}|${it.name.lowercase(java.util.Locale.ROOT)}" }.toSet()
         val sharedTracks = tracksA.intersect(tracksB)
         val unionTracks = tracksA.union(tracksB)
 
@@ -481,17 +481,17 @@ object BlendEngine {
         // Friendly calibrated curve matching Blend scores (25% baseline + weighted overlap up to 100%)
         val score = ((0.25 + artistJaccard * 0.55 + trackJaccard * 0.45) * 100.0).toInt().coerceIn(0, 100)
 
-        val sharedDisplay = a.topArtists.filter { it.trim().lowercase() in sharedArtistsLower }.distinct()
+        val sharedDisplay = a.topArtists.filter { it.trim().lowercase(java.util.Locale.ROOT) in sharedArtistsLower }.distinct()
         val merged = mutableListOf<Track>()
         val seen = HashSet<String>()
         val maxLen = maxOf(a.topTracks.size, b.topTracks.size)
         for (i in 0 until maxLen) {
             a.topTracks.getOrNull(i)?.let { t ->
-                val k = "${t.artistLine.lowercase()}|${t.name.lowercase()}"
+                val k = "${t.artistLine.lowercase(java.util.Locale.ROOT)}|${t.name.lowercase(java.util.Locale.ROOT)}"
                 if (seen.add(k)) merged.add(t)
             }
             b.topTracks.getOrNull(i)?.let { t ->
-                val k = "${t.artistLine.lowercase()}|${t.name.lowercase()}"
+                val k = "${t.artistLine.lowercase(java.util.Locale.ROOT)}|${t.name.lowercase(java.util.Locale.ROOT)}"
                 if (seen.add(k)) merged.add(t)
             }
         }

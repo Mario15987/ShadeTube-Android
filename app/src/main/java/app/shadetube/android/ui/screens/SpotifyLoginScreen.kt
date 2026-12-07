@@ -518,7 +518,7 @@ private fun SpotifyAuthWebView(
                         view: WebView?,
                         request: WebResourceRequest?,
                     ): Boolean {
-                        val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                        val scheme = request?.url?.scheme?.lowercase(java.util.Locale.ROOT).orEmpty()
                         if (scheme != "http" && scheme != "https") {
                             // Prevent official Spotify app / Play Store intents from hijacking login
                             checkNow()

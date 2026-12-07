@@ -51,6 +51,7 @@ sealed interface I18nEntry {
 class I18nCatalog(
     val code: String,
     private val entries: Map<String, I18nEntry>,
+    private val fallback: I18nCatalog? = null,
 ) {
     val size: Int get() = entries.size
 
@@ -58,8 +59,9 @@ class I18nCatalog(
         if (code == "tr") return turkishKey
         return when (val e = entries[turkishKey]) {
             is I18nEntry.Plain -> e.text
-            is I18nEntry.Plural -> e.forms["other"] ?: e.forms.values.firstOrNull() ?: turkishKey
-            null -> turkishKey
+            is I18nEntry.Plural -> e.forms["other"] ?: e.forms.values.firstOrNull()
+                ?: fallback?.tr(turkishKey) ?: turkishKey
+            null -> fallback?.tr(turkishKey) ?: turkishKey
         }
     }
 
@@ -89,9 +91,10 @@ class I18nCatalog(
                 is I18nEntry.Plain -> e.text
                 is I18nEntry.Plural -> {
                     val cat = CldrPlurals.category(code, count)
-                    e.forms[cat] ?: e.forms["other"] ?: e.forms.values.firstOrNull() ?: turkishKey
+                    e.forms[cat] ?: e.forms["other"] ?: e.forms.values.firstOrNull()
+                        ?: fallback?.pluralPattern(turkishKey, count) ?: turkishKey
                 }
-                null -> turkishKey
+                null -> fallback?.pluralPattern(turkishKey, count) ?: turkishKey
             }
         }
         return if (extraArgs.isEmpty()) {
@@ -101,11 +104,26 @@ class I18nCatalog(
         }
     }
 
+    private fun pluralPattern(turkishKey: String, count: Long): String {
+        if (code == "tr") return turkishKey
+        return when (val e = entries[turkishKey]) {
+            is I18nEntry.Plain -> e.text
+            is I18nEntry.Plural -> {
+                val cat = CldrPlurals.category(code, count)
+                e.forms[cat] ?: e.forms["other"] ?: e.forms.values.firstOrNull() ?: turkishKey
+            }
+            null -> turkishKey
+        }
+    }
+
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
 
-        fun parse(code: String, jsonText: String): I18nCatalog {
-            val obj = json.parseToJsonElement(jsonText) as? JsonObject ?: return I18nCatalog(code, emptyMap())
+        fun parse(code: String, jsonText: String, fallback: I18nCatalog? = null): I18nCatalog {
+            val obj = runCatching { json.parseToJsonElement(jsonText) as? JsonObject }
+                .onFailure { SafeFormat.safeLogW("ShadeTubeI18n", "Malformed i18n JSON for '$code': ${it.message}") }
+                .getOrNull()
+                ?: return I18nCatalog(code, emptyMap(), fallback)
             val map = HashMap<String, I18nEntry>(obj.size)
             for ((k, v) in obj) {
                 when (v) {
@@ -120,14 +138,14 @@ class I18nCatalog(
                     else -> {}
                 }
             }
-            return I18nCatalog(code, map)
+            return I18nCatalog(code, map, fallback)
         }
     }
 }
 
 /**
  * Loads upstream `assets/i18n/{de,en,es,fr,id,ja,ko,pt,ru,uk}.json` + source `tr`
- * for full 11-language support with CLDR plurals and instant in-app switching.
+ * for full 11-language support with CLDR plurals, English fallback, and instant in-app switching.
  */
 class I18nManager(private val context: Context) {
     private val cache = ConcurrentHashMap<String, I18nCatalog>()
@@ -135,9 +153,16 @@ class I18nManager(private val context: Context) {
     val activeCode: StateFlow<String> = _activeCode.asStateFlow()
 
     fun setLanguage(language: AppLanguage) {
-        val code = resolveCode(language)
-        ensureLoaded(code)
+        val code = runCatching { resolveCode(language) }.getOrElse { "en" }
+        runCatching { ensureLoaded(code) }
+            .onFailure { SafeFormat.safeLogW("ShadeTubeI18n", "Catalog load error for $code", it) }
         _activeCode.value = code
+    }
+
+    fun verifyCatalogLoads(code: String): Boolean {
+        if (code == "tr") return true
+        val catalog = ensureLoaded(code)
+        return catalog.size > 0
     }
 
     fun currentCatalog(): I18nCatalog = ensureLoaded(_activeCode.value)
@@ -146,13 +171,36 @@ class I18nManager(private val context: Context) {
 
     fun plural(turkishKey: String, count: Long): String = currentCatalog().plural(turkishKey, count)
 
+    private fun loadEnglishFallback(): I18nCatalog {
+        return cache.getOrPut("en") {
+            runCatching {
+                val raw = context.assets.open("i18n/en.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                I18nCatalog.parse("en", raw)
+            }.getOrElse { err ->
+                SafeFormat.safeLogW("ShadeTubeI18n", "Failed to load fallback en.json: ${err.message}")
+                I18nCatalog("en", emptyMap())
+            }
+        }
+    }
+
     private fun ensureLoaded(code: String): I18nCatalog {
         if (code == "tr") return I18nCatalog("tr", emptyMap())
+        if (code == "en") return loadEnglishFallback()
         return cache.getOrPut(code) {
+            val enFallback = loadEnglishFallback()
             runCatching {
                 val raw = context.assets.open("i18n/$code.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
-                I18nCatalog.parse(code, raw)
-            }.getOrElse { I18nCatalog(code, emptyMap()) }
+                val parsed = I18nCatalog.parse(code, raw, fallback = enFallback)
+                if (parsed.size == 0) {
+                    SafeFormat.safeLogW("ShadeTubeI18n", "Catalog '$code' parsed empty; using English fallback")
+                    enFallback
+                } else {
+                    parsed
+                }
+            }.getOrElse { err ->
+                SafeFormat.safeLogW("ShadeTubeI18n", "Failed to load i18n/$code.json; using English fallback: ${err.message}")
+                enFallback
+            }
         }
     }
 
@@ -171,11 +219,11 @@ class I18nManager(private val context: Context) {
             LanguageDescriptor(AppLanguage.KO, "ko", "한국어", "ko-KR"),
         )
 
-        fun resolveCode(language: AppLanguage, systemLocale: Locale = Locale.getDefault()): String {
+        fun resolveCode(language: AppLanguage, systemLocale: Locale = LocaleSafety.systemLocale()): String {
             if (language != AppLanguage.SYSTEM) {
                 return SUPPORTED_LANGUAGES.firstOrNull { it.language == language }?.code ?: "en"
             }
-            val sys = when (val l = systemLocale.language.lowercase(Locale.US)) {
+            val sys = when (val l = systemLocale.language.lowercase(Locale.ROOT)) {
                 "in" -> "id" // legacy Android ISO code for Indonesian
                 else -> l
             }
@@ -185,7 +233,8 @@ class I18nManager(private val context: Context) {
         fun localeFor(language: AppLanguage): Locale? {
             if (language == AppLanguage.SYSTEM) return null
             val desc = SUPPORTED_LANGUAGES.firstOrNull { it.language == language } ?: return null
-            return Locale.forLanguageTag(desc.bcp47)
+            val parsed = runCatching { Locale.forLanguageTag(desc.bcp47) }.getOrNull()
+            return if (LocaleSafety.isUsableLocale(parsed)) parsed else Locale.US
         }
     }
 }

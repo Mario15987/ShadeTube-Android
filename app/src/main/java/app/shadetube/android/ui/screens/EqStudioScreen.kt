@@ -141,7 +141,7 @@ fun EqStudioScreen(
                 val parsed = ParametricEqDsp.parseApoText(text, name = fileName, source = "Equalizer APO")
                 if (parsed.profile.filters.isEmpty()) error("No valid Filter lines found")
                 container.autoEq.setDeviceBinding(activeDevice.id, activeDevice.name, parsed.profile, enabled = true)
-                snackbarHostState.showSnackbar(appliedFmt.format(parsed.profile.name, activeDevice.name))
+                snackbarHostState.showSnackbar(app.shadetube.android.core.SafeFormat.format(appliedFmt, parsed.profile.name, activeDevice.name))
             }.onFailure { err ->
                 snackbarHostState.showSnackbar(err.message ?: "Import failed")
             }
@@ -391,7 +391,7 @@ fun EqStudioScreen(
                                                         container.autoEq.setDeviceBinding(activeDevice.id, activeDevice.name, prof, true)
                                                         autoEqQuery = ""
                                                         autoEqResults = emptyList()
-                                                        snackbarHostState.showSnackbar(appliedFmt.format(prof.name, activeDevice.name))
+                                                        snackbarHostState.showSnackbar(app.shadetube.android.core.SafeFormat.format(appliedFmt, prof.name, activeDevice.name))
                                                     }
                                                     .onFailure { err ->
                                                         snackbarHostState.showSnackbar(err.message ?: "Failed to load profile")

@@ -162,7 +162,7 @@ object LrcParser {
                 } else if (times.isEmpty()) {
                     val colon = tag.indexOf(':')
                     if (colon < 0) break
-                    val key = tag.substring(0, colon).trim().lowercase()
+                    val key = tag.substring(0, colon).trim().lowercase(java.util.Locale.ROOT)
                     if (key == "offset") {
                         offsetMs = tag.substring(colon + 1).trim().toIntOrNull() ?: 0
                     }
@@ -213,7 +213,7 @@ object LrcParser {
             val mm = line.timeMs / 60_000
             val ss = (line.timeMs % 60_000) / 1000
             val cs = (line.timeMs % 1000) / 10
-            "[%02d:%02d.%02d] %s".format(mm, ss, cs, line.text)
+            "[%02d:%02d.%02d] %s".format(java.util.Locale.US, mm, ss, cs, line.text)
         }
 
     fun plausible(l: LyricsData): Boolean {

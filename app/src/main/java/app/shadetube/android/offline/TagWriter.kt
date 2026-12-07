@@ -68,7 +68,7 @@ object TagWriter {
                 return TagContainer.MP3
             }
         }
-        val ext = fileNameHint.substringAfterLast('.', "").lowercase()
+        val ext = fileNameHint.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
         return when (ext) {
             "mp3" -> TagContainer.MP3
             "flac" -> TagContainer.FLAC
@@ -413,7 +413,7 @@ object TagWriter {
                             val s = String(arr, Charsets.UTF_8)
                             val eq = s.indexOf('=')
                             if (eq > 0) {
-                                comments.putIfAbsent(s.substring(0, eq).uppercase(), s.substring(eq + 1))
+                                comments.putIfAbsent(s.substring(0, eq).uppercase(java.util.Locale.ROOT), s.substring(eq + 1))
                             }
                         }
                     }

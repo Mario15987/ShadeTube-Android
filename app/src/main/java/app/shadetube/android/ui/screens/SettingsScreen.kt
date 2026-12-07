@@ -55,10 +55,12 @@ import app.shadetube.android.core.AltSourceMode
 import app.shadetube.android.core.AppLanguage
 import app.shadetube.android.core.CatalogPreference
 import app.shadetube.android.core.I18nManager
+import app.shadetube.android.core.LocaleValidationResult
 import app.shadetube.android.core.ProxyConfig
 import app.shadetube.android.core.ProxyMode
 import app.shadetube.android.core.ProxySupport
 import app.shadetube.android.core.ProxyTestResult
+import app.shadetube.android.core.SafeFormat
 import app.shadetube.android.core.UpdateUiState
 import app.shadetube.android.spotify.SessionState
 import app.shadetube.android.ui.components.ArtworkImage
@@ -84,6 +86,8 @@ fun SettingsScreen(
     var cacheBytes by remember { mutableLongStateOf(container.audioCache.cacheSizeBytes()) }
     val clearedMsg = stringResource(R.string.cache_cleared)
     val proxySavedMsg = stringResource(R.string.proxy_saved)
+    val langSwitchFailedFmt = stringResource(R.string.lang_switch_failed)
+    val langSystemLabel = stringResource(R.string.lang_system)
 
     // Proxy editor local state
     var proxyMode by remember(settings.proxyMode) { mutableStateOf(settings.proxyMode) }
@@ -414,13 +418,31 @@ fun SettingsScreen(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = settings.appLanguage == AppLanguage.SYSTEM,
-                        onClick = { scope.launch { container.settings.setAppLanguage(AppLanguage.SYSTEM) } },
-                        label = { Text(stringResource(R.string.lang_system)) },
+                        onClick = {
+                            if (settings.appLanguage != AppLanguage.SYSTEM) {
+                                scope.launch {
+                                    val res = container.settings.setAppLanguage(AppLanguage.SYSTEM, container.i18n)
+                                    if (res is LocaleValidationResult.Invalid) {
+                                        snackbarHostState.showSnackbar(SafeFormat.format(langSwitchFailedFmt, langSystemLabel))
+                                    }
+                                }
+                            }
+                        },
+                        label = { Text(langSystemLabel) },
                     )
                     I18nManager.SUPPORTED_LANGUAGES.forEach { desc ->
                         FilterChip(
                             selected = settings.appLanguage == desc.language,
-                            onClick = { scope.launch { container.settings.setAppLanguage(desc.language) } },
+                            onClick = {
+                                if (settings.appLanguage != desc.language) {
+                                    scope.launch {
+                                        val res = container.settings.setAppLanguage(desc.language, container.i18n)
+                                        if (res is LocaleValidationResult.Invalid) {
+                                            snackbarHostState.showSnackbar(SafeFormat.format(langSwitchFailedFmt, desc.nativeName))
+                                        }
+                                    }
+                                }
+                            },
                             label = { Text(desc.nativeName) },
                         )
                     }

@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -14,6 +13,8 @@ import android.os.Bundle
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -60,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -73,9 +75,11 @@ import androidx.navigation.navArgument
 import app.shadetube.android.catalog.ResolvedLinkTarget
 import app.shadetube.android.core.AppLanguage
 import app.shadetube.android.core.HttpClient
-import app.shadetube.android.core.I18nManager
 import app.shadetube.android.core.LinkParser
+import app.shadetube.android.core.LocaleBootstrapStore
+import app.shadetube.android.core.LocaleSafety
 import app.shadetube.android.core.ParsedLink
+import app.shadetube.android.core.SafeFormat
 import app.shadetube.android.model.Track
 import app.shadetube.android.model.bestUrl
 import app.shadetube.android.playback.ShadeTubePlaybackService
@@ -117,7 +121,6 @@ import app.shadetube.android.ui.theme.ShadeTubeTheme
 import app.shadetube.android.ui.theme.rememberCoverAccent
 import kotlinx.coroutines.launch
 import java.net.URLDecoder
-import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private var openNowPlayingFromIntent = mutableStateOf(false)
@@ -163,17 +166,31 @@ class MainActivity : ComponentActivity() {
             }
 
             val baseContext = LocalContext.current
+            val baseConfig = LocalConfiguration.current
             val baseDensity = LocalDensity.current
             val scaleFactor = (settings.uiScalePercent.coerceIn(80, 150)) / 100f
             val scaledDensity = remember(baseDensity, scaleFactor) {
                 Density(density = baseDensity.density * scaleFactor, fontScale = baseDensity.fontScale)
             }
-            val localizedContext = remember(settings.appLanguage, baseContext) {
-                applyAppLanguage(baseContext, settings.appLanguage)
+            val resolvedLocale = remember(settings.appLanguage, baseContext, baseConfig) {
+                LocaleSafety.buildLocalizedContext(baseContext, settings.appLanguage, baseConfig)
+            }
+
+            LaunchedEffect(settings.appLanguage, resolvedLocale.fallbackReason) {
+                val reason = resolvedLocale.fallbackReason
+                if (reason != null && settings.appLanguage != AppLanguage.SYSTEM) {
+                    container.settings.revertLanguageToSafeFallback(settings.appLanguage, reason)
+                } else {
+                    LocaleBootstrapStore.confirmStartupSuccess(this@MainActivity)
+                }
             }
 
             CompositionLocalProvider(
-                LocalContext provides localizedContext,
+                LocalContext provides resolvedLocale.context,
+                LocalResources provides resolvedLocale.resources,
+                LocalConfiguration provides resolvedLocale.configuration,
+                LocalActivityResultRegistryOwner provides this@MainActivity,
+                LocalOnBackPressedDispatcherOwner provides this@MainActivity,
                 LocalDensity provides scaledDensity,
             ) {
                 ShadeTubeTheme(
@@ -266,14 +283,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    private fun applyAppLanguage(base: Context, lang: AppLanguage): Context {
-        val locale = I18nManager.localeFor(lang) ?: return base
-        Locale.setDefault(locale)
-        val config = Configuration(base.resources.configuration)
-        config.setLocale(locale)
-        return base.createConfigurationContext(config)
     }
 }
 
@@ -430,6 +439,17 @@ private fun ShadeTubeRoot(
         }
     }
 
+    val localeFallbackNotice by container.settings.localeFallbackNotice.collectAsState()
+    val langFallbackFmt = stringResource(R.string.lang_fallback_notice)
+    LaunchedEffect(localeFallbackNotice) {
+        val notice = localeFallbackNotice
+        if (notice != null) {
+            val label = notice.requestedLanguage.ifBlank { "?" }
+            snackbarHostState.showSnackbar(SafeFormat.format(langFallbackFmt, label))
+            container.settings.dismissLocaleFallbackNotice()
+        }
+    }
+
     val radioNotice = playbackState.radioNotice
     val radioStartedFmt = stringResource(R.string.radio_started_msg)
     val radioQueuedFmt = stringResource(R.string.radio_queued_msg)
@@ -440,17 +460,17 @@ private fun ShadeTubeRoot(
             val msg = when {
                 radioNotice.startsWith("started:") -> {
                     val parts = radioNotice.removePrefix("started:").split(':')
-                    radioStartedFmt.format(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "0" })
+                    SafeFormat.format(radioStartedFmt, parts.getOrElse(0) { "" }, parts.getOrElse(1) { "0" })
                 }
                 radioNotice.startsWith("queued:") -> {
                     val parts = radioNotice.removePrefix("queued:").split(':')
-                    radioQueuedFmt.format(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "0" })
+                    SafeFormat.format(radioQueuedFmt, parts.getOrElse(0) { "" }, parts.getOrElse(1) { "0" })
                 }
                 radioNotice.startsWith("empty:") -> {
-                    radioEmptyFmt.format(radioNotice.removePrefix("empty:"))
+                    SafeFormat.format(radioEmptyFmt, radioNotice.removePrefix("empty:"))
                 }
                 radioNotice.startsWith("+") -> {
-                    autoplayAddedFmt.format(radioNotice.removePrefix("+"))
+                    SafeFormat.format(autoplayAddedFmt, radioNotice.removePrefix("+"))
                 }
                 else -> radioNotice
             }
@@ -944,7 +964,7 @@ private fun ShadeTubeRoot(
             onPickPlaylist = { pl ->
                 scope.launch {
                     if (container.spotifySession.addTracksToPlaylist(pl.id, listOf(t.id))) {
-                        snackbarHostState.showSnackbar(addedToPlFmt.format(pl.name))
+                        snackbarHostState.showSnackbar(SafeFormat.format(addedToPlFmt, pl.name))
                     }
                 }
             },
@@ -962,7 +982,7 @@ private fun ShadeTubeRoot(
                 scope.launch {
                     container.spotifySession.createPlaylist(name, desc, listOf(t.id))
                         .onSuccess {
-                            snackbarHostState.showSnackbar(addedToPlFmt.format(name))
+                            snackbarHostState.showSnackbar(SafeFormat.format(addedToPlFmt, name))
                         }
                 }
             },

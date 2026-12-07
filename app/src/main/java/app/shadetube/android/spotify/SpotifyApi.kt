@@ -1362,9 +1362,9 @@ class SpotifyApi(
         val m = date.int("month")
         val d = date.int("day")
         return when {
-            m in 1..12 && d in 1..31 && prec != "YEAR" && prec != "MONTH" -> "%04d-%02d-%02d".format(y, m, d)
-            m in 1..12 && prec != "YEAR" -> "%04d-%02d".format(y, m)
-            else -> "%04d".format(y)
+            m in 1..12 && d in 1..31 && prec != "YEAR" && prec != "MONTH" -> "%04d-%02d-%02d".format(Locale.US, y, m, d)
+            m in 1..12 && prec != "YEAR" -> "%04d-%02d".format(Locale.US, y, m)
+            else -> "%04d".format(Locale.US, y)
         }
     }
 

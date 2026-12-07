@@ -550,7 +550,9 @@ fun LocalLibraryScreen(
                 batchSelectedIds = emptySet()
                 scope.launch {
                     container.localLibrary.updateTagsForTracks(list, updates)
-                        .onSuccess { count -> snackbarHostState.showSnackbar(tagSavedFmt.format(count)) }
+                        .onSuccess { count ->
+                            snackbarHostState.showSnackbar(app.shadetube.android.core.SafeFormat.format(tagSavedFmt, count))
+                        }
                         .onFailure { err -> snackbarHostState.showSnackbar(err.message ?: "Failed to save tags") }
                 }
             },

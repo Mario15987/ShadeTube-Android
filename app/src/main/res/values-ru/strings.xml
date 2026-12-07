@@ -193,7 +193,7 @@
     <string name="cache_used">Занято: %1$s</string>
     <string name="cache_cleared">Кэш очищен</string>
     <string name="settings_about">О приложении</string>
-    <string name="settings_version">ShadeTube Android v0.16.1 (BSD-4-Clause)</string>
+    <string name="settings_version">ShadeTube Android v0.16.2 (BSD-4-Clause)</string>
     <string name="settings_github">Исходный проект на GitHub</string>
 
     <!-- Фаза 2: Аудиодвижок, DSP, AutoEq и умное воспроизведение -->
@@ -427,4 +427,8 @@
     <string name="radio_empty_msg">Не удалось подобрать похожие треки для %1$s</string>
     <string name="autoplay_added_msg">Автовоспроизведение: добавлено %1$s похожих треков</string>
     <string name="radio_active_badge">Радио: %1$s</string>
+
+    <!-- Безопасный откат языка -->
+    <string name="lang_fallback_notice">Не удалось применить язык (%1$s). Выполнен безопасный откат на системный язык.</string>
+    <string name="lang_switch_failed">Не удалось переключить язык (%1$s). Сохранён предыдущий язык.</string>
 </resources>

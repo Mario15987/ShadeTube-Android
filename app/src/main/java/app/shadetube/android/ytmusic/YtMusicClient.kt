@@ -350,7 +350,7 @@ class YtMusicClient(private val innerTube: InnerTubeClient) {
                 sb.append(c)
             } else {
                 val bytes = c.toString().toByteArray(Charsets.UTF_8)
-                for (b in bytes) sb.append("%%%02X".format(b))
+                for (b in bytes) sb.append("%%%02X".format(Locale.US, b))
             }
         }
         val t = sb.toString()
@@ -359,7 +359,7 @@ class YtMusicClient(private val innerTube: InnerTubeClient) {
 
     private fun clientVersion(): String {
         val dt = Instant.now().minus(3, ChronoUnit.DAYS).atOffset(ZoneOffset.UTC)
-        return if (dt.year < 2025) FALLBACK_VERSION else "1.%04d%02d%02d.01.00".format(dt.year, dt.monthValue, dt.dayOfMonth)
+        return if (dt.year < 2025) FALLBACK_VERSION else "1.%04d%02d%02d.01.00".format(Locale.US, dt.year, dt.monthValue, dt.dayOfMonth)
     }
 
     private class TtlCache<T>(private val ttlMs: Long, private val maxSize: Int) {
