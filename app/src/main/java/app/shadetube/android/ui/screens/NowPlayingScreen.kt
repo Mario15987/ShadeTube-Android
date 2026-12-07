@@ -84,6 +84,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -464,6 +465,8 @@ fun NowPlayingScreen(
                             } else {
                                 QueuePane(
                                     state = state,
+                                    autoplayEnabled = settings.autoplayEnabled,
+                                    onToggleAutoplay = { enabled -> scope.launch { container.settings.setAutoplayEnabled(enabled) } },
                                     onJumpQueue = onJumpQueue,
                                     onRemoveQueue = onRemoveQueue,
                                     modifier = Modifier.fillMaxSize(),
@@ -619,6 +622,8 @@ fun NowPlayingScreen(
                         NowPlayingTab.QUEUE -> {
                             QueuePane(
                                 state = state,
+                                autoplayEnabled = settings.autoplayEnabled,
+                                onToggleAutoplay = { enabled -> scope.launch { container.settings.setAutoplayEnabled(enabled) } },
                                 onJumpQueue = onJumpQueue,
                                 onRemoveQueue = onRemoveQueue,
                                 modifier = Modifier.fillMaxSize(),
@@ -1331,6 +1336,8 @@ private fun TranscriptPane(
 @Composable
 private fun QueuePane(
     state: PlaybackUiState,
+    autoplayEnabled: Boolean,
+    onToggleAutoplay: (Boolean) -> Unit,
     onJumpQueue: (Int) -> Unit,
     onRemoveQueue: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -1345,6 +1352,38 @@ private fun QueuePane(
         modifier = modifier,
         contentPadding = PaddingValues(vertical = 8.dp),
     ) {
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.75f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_autoplay),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        state.activeRadioLabel?.let { lbl ->
+                            Text(
+                                text = stringResource(R.string.radio_active_badge, lbl),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = autoplayEnabled,
+                        onCheckedChange = onToggleAutoplay,
+                    )
+                }
+            }
+        }
         itemsIndexed(state.queue, key = { idx, t -> "${idx}_${t.id}" }) { idx, track ->
             val current = idx == state.currentIndex
             Row(

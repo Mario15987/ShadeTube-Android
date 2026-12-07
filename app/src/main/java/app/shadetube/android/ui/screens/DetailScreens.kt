@@ -29,8 +29,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Verified
@@ -78,6 +80,7 @@ import app.shadetube.android.model.Track
 import app.shadetube.android.model.bestUrl
 import app.shadetube.android.spotify.SessionState
 import app.shadetube.android.ui.components.ArtworkImage
+import app.shadetube.android.ui.components.EntityActionsBottomSheet
 import app.shadetube.android.ui.components.MediaCard
 import app.shadetube.android.ui.components.PlaylistEditorDialog
 import app.shadetube.android.ui.components.ShelfSection
@@ -150,6 +153,7 @@ fun PlaylistDetailScreen(
     val isEditableSpotify = playlist?.editable == true && uri.startsWith("spotify:playlist:")
     val homeLayout by container.homeLayout.layout.collectAsState()
     val isPinnedHome = homeLayout.isPinned("playlist", uri)
+    var showPlaylistMenu by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -177,6 +181,9 @@ fun PlaylistDetailScreen(
                             contentDescription = stringResource(R.string.home_pin_action),
                             tint = if (isPinnedHome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    IconButton(onClick = { showPlaylistMenu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = null)
                     }
                 }
                 if (isEditableSpotify) {
@@ -240,6 +247,10 @@ fun PlaylistDetailScreen(
                             enabled = tracks.isNotEmpty(),
                             onPlay = { onPlayTracks(tracks, 0, false) },
                             onShuffle = { onPlayTracks(tracks, 0, true) },
+                            onStartRadio = {
+                                val plName = if (uri == LIKED_SONGS_URI) "Liked Songs" else playlist?.name.orEmpty()
+                                container.playbackController.startPlaylistRadio(uri, plName, tracks)
+                            },
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -344,6 +355,26 @@ fun PlaylistDetailScreen(
         }
     }
 
+    if (showPlaylistMenu && playlist != null) {
+        val pl = playlist!!
+        EntityActionsBottomSheet(
+            title = if (uri == LIKED_SONGS_URI) stringResource(R.string.liked_songs) else pl.name,
+            subtitle = pl.ownerName,
+            imageUrl = pl.images.bestUrl(160),
+            onDismiss = { showPlaylistMenu = false },
+            onStartRadio = {
+                val plName = if (uri == LIKED_SONGS_URI) "Liked Songs" else pl.name
+                container.playbackController.startPlaylistRadio(uri, plName, tracks)
+            },
+            onPinToHome = {
+                container.homeLayout.togglePin(
+                    HomePin("playlist", uri, pl.name, pl.ownerName, pl.images.bestUrl(320).orEmpty()),
+                )
+            },
+            isPinned = isPinnedHome,
+        )
+    }
+
     if (showEditDialog && playlist != null) {
         PlaylistEditorDialog(
             title = stringResource(R.string.edit_playlist),
@@ -410,6 +441,7 @@ fun AlbumDetailScreen(
     val saved = uri in savedAlbumIds
     val homeLayout by container.homeLayout.layout.collectAsState()
     val isPinnedHome = homeLayout.isPinned("album", uri)
+    var showAlbumMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(uri) {
         loading = true
@@ -445,6 +477,9 @@ fun AlbumDetailScreen(
                             contentDescription = stringResource(R.string.home_pin_action),
                             tint = if (isPinnedHome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    IconButton(onClick = { showAlbumMenu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = null)
                     }
                 }
                 if (al != null && al.tracks.isNotEmpty()) {
@@ -511,6 +546,9 @@ fun AlbumDetailScreen(
                                 enabled = al.tracks.isNotEmpty(),
                                 onPlay = { onPlayTracks(al.tracks, 0, false) },
                                 onShuffle = { onPlayTracks(al.tracks, 0, true) },
+                                onStartRadio = {
+                                    container.playbackController.startAlbumRadio(uri, al.name, al.tracks)
+                                },
                                 extraAction = if (sessionState is SessionState.SignedIn && uri.startsWith("spotify:album:")) {
                                     {
                                         OutlinedButton(onClick = {
@@ -537,6 +575,23 @@ fun AlbumDetailScreen(
                 }
             }
         }
+    }
+
+    if (showAlbumMenu && album != null) {
+        val al = album!!
+        EntityActionsBottomSheet(
+            title = al.name,
+            subtitle = al.artistLine,
+            imageUrl = al.images.bestUrl(160),
+            onDismiss = { showAlbumMenu = false },
+            onStartRadio = { container.playbackController.startAlbumRadio(uri, al.name, al.tracks) },
+            onPinToHome = {
+                container.homeLayout.togglePin(
+                    HomePin("album", uri, al.name, al.artistLine, al.images.bestUrl(320).orEmpty()),
+                )
+            },
+            isPinned = isPinnedHome,
+        )
     }
 }
 
@@ -583,6 +638,7 @@ fun ArtistDetailScreen(
 
     val homeLayout by container.homeLayout.layout.collectAsState()
     val isPinnedHome = homeLayout.isPinned("artist", uri)
+    var showArtistMenu by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -608,6 +664,9 @@ fun ArtistDetailScreen(
                             contentDescription = stringResource(R.string.home_pin_action),
                             tint = if (isPinnedHome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    IconButton(onClick = { showArtistMenu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = null)
                     }
                 }
             },
@@ -657,6 +716,9 @@ fun ArtistDetailScreen(
                                 enabled = p.topTracks.isNotEmpty(),
                                 onPlay = { onPlayTracks(p.topTracks, 0, false) },
                                 onShuffle = { onPlayTracks(p.topTracks, 0, true) },
+                                onStartRadio = {
+                                    container.playbackController.startArtistRadio(uri, p.artist.name)
+                                },
                                 extraAction = if (sessionState is SessionState.SignedIn && uri.startsWith("spotify:artist:")) {
                                     {
                                         OutlinedButton(onClick = {
@@ -829,6 +891,24 @@ fun ArtistDetailScreen(
                 }
             }
         }
+    }
+
+    if (showArtistMenu && page != null) {
+        val ar = page!!.artist
+        EntityActionsBottomSheet(
+            title = ar.name,
+            subtitle = stringResource(R.string.filter_artists),
+            imageUrl = ar.images.bestUrl(160),
+            circular = true,
+            onDismiss = { showArtistMenu = false },
+            onStartRadio = { container.playbackController.startArtistRadio(uri, ar.name) },
+            onPinToHome = {
+                container.homeLayout.togglePin(
+                    HomePin("artist", uri, ar.name, "", ar.images.bestUrl(320).orEmpty()),
+                )
+            },
+            isPinned = isPinnedHome,
+        )
     }
 }
 
@@ -1025,26 +1105,43 @@ private fun PlayShuffleRow(
     enabled: Boolean,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
+    onStartRadio: (() -> Unit)? = null,
     extraAction: (@Composable () -> Unit)? = null,
 ) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Button(
-            onClick = onPlay,
-            enabled = enabled,
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.play_all))
+            Button(
+                onClick = onPlay,
+                enabled = enabled,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.play_all))
+            }
+            OutlinedButton(onClick = onShuffle, enabled = enabled) {
+                Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.shuffle_play))
+            }
         }
-        OutlinedButton(onClick = onShuffle, enabled = enabled) {
-            Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.shuffle_play))
+        if (onStartRadio != null || extraAction != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onStartRadio != null) {
+                    OutlinedButton(onClick = onStartRadio) {
+                        Icon(Icons.Rounded.Radio, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_start_radio))
+                    }
+                }
+                if (extraAction != null) extraAction()
+            }
         }
-        if (extraAction != null) extraAction()
     }
 }

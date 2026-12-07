@@ -83,7 +83,7 @@ sealed interface UpdateUiState {
 }
 
 object UpdaterProtocol {
-    const val DEFAULT_LATEST_URL = "https://api.github.com/repos/shadesofdeath/ShadeTube/releases/latest"
+    const val DEFAULT_LATEST_URL = "https://api.github.com/repos/Mario15987/ShadeTube-Android/releases/latest"
     const val CHECK_CADENCE_MS = 24L * 60L * 60L * 1000L
 
     private val json = Json { ignoreUnknownKeys = true }

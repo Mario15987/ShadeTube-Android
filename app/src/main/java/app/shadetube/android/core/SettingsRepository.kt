@@ -69,6 +69,7 @@ data class AppSettings(
     val resumeOnDeviceReturn: Boolean = true,
     val callFocusMode: CallFocusMode = CallFocusMode.DUCK,
     val holdPreviewEnabled: Boolean = true,
+    val autoplayEnabled: Boolean = true,
     // Phase 6: Theme Studio, Personalization & Updates
     val themePresetId: String = "amoled",
     val accentMode: AccentMode = AccentMode.COVER,
@@ -146,6 +147,7 @@ class SettingsRepository(private val context: Context) {
                 callFocusMode = prefs[KEY_CALL_FOCUS]?.let { runCatching { CallFocusMode.valueOf(it) }.getOrNull() }
                     ?: CallFocusMode.DUCK,
                 holdPreviewEnabled = prefs[KEY_HOLD_PREVIEW] ?: true,
+                autoplayEnabled = prefs[KEY_AUTOPLAY_ENABLED] ?: true,
                 themePresetId = prefs[KEY_THEME_PRESET_ID] ?: when (prefs[KEY_THEME]) {
                     ThemeMode.DARK.name -> "dark"
                     ThemeMode.LIGHT.name -> "light"
@@ -365,6 +367,10 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_HOLD_PREVIEW] = enabled }
     }
 
+    suspend fun setAutoplayEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_AUTOPLAY_ENABLED] = enabled }
+    }
+
     companion object {
         private val KEY_THEME = stringPreferencesKey("theme_mode")
         private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
@@ -398,6 +404,7 @@ class SettingsRepository(private val context: Context) {
         private val KEY_RESUME_DEVICE_RETURN = booleanPreferencesKey("resume_on_device_return")
         private val KEY_CALL_FOCUS = stringPreferencesKey("call_focus_mode")
         private val KEY_HOLD_PREVIEW = booleanPreferencesKey("hold_preview_enabled")
+        private val KEY_AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
 
         private val KEY_THEME_PRESET_ID = stringPreferencesKey("theme_preset_id")
         private val KEY_ACCENT_MODE = stringPreferencesKey("accent_mode")

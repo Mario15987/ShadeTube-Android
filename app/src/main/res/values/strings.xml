@@ -193,7 +193,7 @@
     <string name="cache_used">%1$s used</string>
     <string name="cache_cleared">Cache cleared</string>
     <string name="settings_about">About</string>
-    <string name="settings_version">ShadeTube Android v0.16.0 (BSD-4-Clause)</string>
+    <string name="settings_version">ShadeTube Android v0.16.1 (BSD-4-Clause)</string>
     <string name="settings_github">Upstream project on GitHub</string>
 
     <!-- Phase 2: Audio Engine, DSP, AutoEq & Smart Playback -->
@@ -415,4 +415,16 @@
     <string name="updates_verifying">Verifying SHA-256 checksum…</string>
     <string name="updates_install_now">Install APK</string>
     <string name="updates_check_btn">Check for updates</string>
+
+    <!-- Radio & Autoplay -->
+    <string name="action_start_radio">Start Radio</string>
+    <string name="radio_btn">Radio</string>
+    <string name="action_open">Open</string>
+    <string name="settings_autoplay">Autoplay similar tracks</string>
+    <string name="settings_autoplay_desc">Automatically add similar songs when 1 track remains or the queue ends</string>
+    <string name="radio_started_msg">Radio started: %1$s (%2$s tracks)</string>
+    <string name="radio_queued_msg">Radio queued next: %1$s (+%2$s)</string>
+    <string name="radio_empty_msg">No similar tracks found for %1$s</string>
+    <string name="autoplay_added_msg">Autoplay: added %1$s similar tracks</string>
+    <string name="radio_active_badge">Radio: %1$s</string>
 </resources>

@@ -210,6 +210,47 @@ object RuleListEvaluator {
 enum class AiFilterMode { OFF, MARK, HIDE }
 
 /**
+ * Pure stateless content-filter evaluator shared by playback skipping, Radio generation,
+ * Autoplay refill, and JVM unit tests.
+ */
+object ContentFilterEvaluator {
+    fun isTrackBlocked(
+        track: Track,
+        skipExplicit: Boolean,
+        aiFilterMode: AiFilterMode,
+        aiArtistsLower: Set<String>,
+        blacklistedTrackIds: Set<String>,
+        blacklistedArtistsLower: Set<String>,
+        snoozedTrackIds: Set<String>,
+        blockedGenresLower: Set<String> = emptySet(),
+        trackGenresLower: Set<String> = emptySet(),
+    ): Boolean {
+        if (!track.playable || track.name.isBlank()) return true
+        if (skipExplicit && track.explicit) return true
+        if (aiFilterMode == AiFilterMode.HIDE && track.artists.any { a ->
+                val norm = a.name.trim().lowercase(Locale.ROOT)
+                norm.isNotEmpty() && norm in aiArtistsLower
+            }
+        ) return true
+        if (track.id in snoozedTrackIds) return true
+        if (track.id in blacklistedTrackIds) return true
+        if (track.artists.any { a ->
+                a.id.lowercase(Locale.ROOT) in blacklistedArtistsLower ||
+                    a.name.trim().lowercase(Locale.ROOT) in blacklistedArtistsLower
+            }
+        ) return true
+        if (blockedGenresLower.isNotEmpty()) {
+            if (trackGenresLower.any { g -> blockedGenresLower.any { bg -> g.contains(bg) } }) return true
+            val metaText = "${track.name} ${track.album.name} ${track.artistLine}".lowercase(Locale.ROOT)
+            if (blockedGenresLower.any { bg -> bg.length >= 3 && Regex("""\b${Regex.escape(bg)}\b""").containsMatchIn(metaText) }) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+/**
  * Unified Content Filter & Rule-List Repository:
  * - Blacklist (tracks & artists)
  * - 30-Day Snooze (auto-pruned)
@@ -240,6 +281,14 @@ class ContentFilterManager(
     private val _skipExplicit = MutableStateFlow(prefs.getBoolean(KEY_SKIP_EXPLICIT, false))
     val skipExplicit: StateFlow<Boolean> = _skipExplicit.asStateFlow()
 
+    private val _blockedGenres = MutableStateFlow(
+        prefs.getStringSet(KEY_BLOCKED_GENRES, emptySet()).orEmpty()
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .toSet(),
+    )
+    val blockedGenres: StateFlow<Set<String>> = _blockedGenres.asStateFlow()
+
     fun setAiFilterMode(mode: AiFilterMode) {
         prefs.edit().putString(KEY_AI_MODE, mode.name).apply()
         _aiFilterMode.value = mode
@@ -248,6 +297,12 @@ class ContentFilterManager(
     fun setSkipExplicit(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SKIP_EXPLICIT, enabled).apply()
         _skipExplicit.value = enabled
+    }
+
+    fun setBlockedGenres(genres: Set<String>) {
+        val norm = genres.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+        prefs.edit().putStringSet(KEY_BLOCKED_GENRES, norm).apply()
+        _blockedGenres.value = norm
     }
 
     fun observeBlacklist(accountId: String): Flow<List<BlacklistEntity>> = filterDao.observeBlacklist(accountId)
@@ -345,17 +400,55 @@ class ContentFilterManager(
     }
 
     suspend fun shouldSkipTrack(accountId: String, track: Track): Boolean = withContext(Dispatchers.IO) {
-        if (_skipExplicit.value && track.explicit) return@withContext true
-        if (_aiFilterMode.value == AiFilterMode.HIDE && track.artists.any { isAiArtist(it.name) }) return@withContext true
         val now = System.currentTimeMillis() / 1000L
-        val snoozed = filterDao.getActiveSnoozed(accountId, now)
-        if (snoozed.any { it.trackId == track.id }) return@withContext true
+        val snoozedIds = filterDao.getActiveSnoozed(accountId, now).map { it.trackId }.toSet()
         val bl = filterDao.getBlacklist(accountId)
-        if (bl.any { it.kind == "track" && it.targetId == track.id }) return@withContext true
-        val blArtistIds = bl.filter { it.kind == "artist" }.map { it.targetId.lowercase(Locale.ROOT) }.toSet()
-        track.artists.any { a ->
-            a.id.lowercase(Locale.ROOT) in blArtistIds || a.name.lowercase(Locale.ROOT) in blArtistIds
+        val blTrackIds = bl.filter { it.kind == "track" }.map { it.targetId }.toSet()
+        val blArtists = bl.filter { it.kind == "artist" }.map { it.targetId.trim().lowercase(Locale.ROOT) }.toSet()
+        ContentFilterEvaluator.isTrackBlocked(
+            track = track,
+            skipExplicit = _skipExplicit.value,
+            aiFilterMode = _aiFilterMode.value,
+            aiArtistsLower = _aiArtists.value,
+            blacklistedTrackIds = blTrackIds,
+            blacklistedArtistsLower = blArtists,
+            snoozedTrackIds = snoozedIds,
+            blockedGenresLower = _blockedGenres.value,
+        )
+    }
+
+    /**
+     * Filters a candidate batch (Radio / Autoplay) in a single DB round-trip against Blacklist,
+     * 30-day Snooze, Skip Explicit, AI Artist Filter, Blocked Genres, and excluded/duplicate IDs.
+     */
+    suspend fun filterTracksForRecommendations(
+        accountId: String,
+        candidates: List<Track>,
+        excludeIds: Set<String> = emptySet(),
+    ): List<Track> = withContext(Dispatchers.IO) {
+        if (candidates.isEmpty()) return@withContext emptyList()
+        val now = System.currentTimeMillis() / 1000L
+        val snoozedIds = filterDao.getActiveSnoozed(accountId, now).map { it.trackId }.toSet()
+        val bl = filterDao.getBlacklist(accountId)
+        val blTrackIds = bl.filter { it.kind == "track" }.map { it.targetId }.toSet()
+        val blArtists = bl.filter { it.kind == "artist" }.map { it.targetId.trim().lowercase(Locale.ROOT) }.toSet()
+        val seen = excludeIds.toMutableSet()
+        val out = ArrayList<Track>(candidates.size)
+        for (t in candidates) {
+            if (t.id.isNotEmpty() && !seen.add(t.id)) continue
+            val blocked = ContentFilterEvaluator.isTrackBlocked(
+                track = t,
+                skipExplicit = _skipExplicit.value,
+                aiFilterMode = _aiFilterMode.value,
+                aiArtistsLower = _aiArtists.value,
+                blacklistedTrackIds = blTrackIds,
+                blacklistedArtistsLower = blArtists,
+                snoozedTrackIds = snoozedIds,
+                blockedGenresLower = _blockedGenres.value,
+            )
+            if (!blocked) out.add(t)
         }
+        out
     }
 
     private fun loadCachedAiArtists(): Set<String> {
@@ -366,6 +459,7 @@ class ContentFilterManager(
     companion object {
         private const val KEY_AI_MODE = "ai_filter_mode"
         private const val KEY_SKIP_EXPLICIT = "skip_explicit"
+        private const val KEY_BLOCKED_GENRES = "blocked_genres"
 
         private val AI_LIST_URLS = listOf(
             "https://raw.githubusercontent.com/CennoxX/spotify-ai-blocker/main/artists.csv",

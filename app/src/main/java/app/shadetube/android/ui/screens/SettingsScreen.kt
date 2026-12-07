@@ -445,6 +445,13 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 10.dp))
                 SettingsToggleRow(
+                    title = stringResource(R.string.settings_autoplay),
+                    subtitle = stringResource(R.string.settings_autoplay_desc),
+                    checked = settings.autoplayEnabled,
+                    onCheckedChange = { scope.launch { container.settings.setAutoplayEnabled(it) } },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+                SettingsToggleRow(
                     title = stringResource(R.string.private_session),
                     subtitle = stringResource(R.string.private_session_desc),
                     checked = settings.privateSession,

@@ -259,6 +259,30 @@ class SpotifyApi(
 
     suspend fun libraryPlaylists(): List<Playlist> = libraryPlaylistsWithTree().playlists
 
+    /**
+     * Upstream `spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/<seedUri>` radio resolver.
+     * Supports `spotify:track:*`, `spotify:artist:*`, `spotify:album:*`, `spotify:playlist:*`.
+     * Returns the generated `spotify:playlist:...` URI, or null if Spotify serves no radio (404 / empty).
+     */
+    suspend fun radioPlaylist(seedUri: String): String? {
+        if (!seedUri.startsWith("spotify:") || !seedUri.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == ':' }) {
+            return null
+        }
+        val url = "https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/$seedUri?response-format=json"
+        val jsonObj = try {
+            spclientGet(url)
+        } catch (e: SpotifyApiException) {
+            if (e.status == 404) return null
+            throw e
+        }
+        val items = jsonObj.arr("mediaItems") ?: return null
+        for (el in items) {
+            val uri = el.obj()?.str("uri").orEmpty()
+            if (uri.startsWith("spotify:playlist:")) return uri
+        }
+        return null
+    }
+
     suspend fun libraryPlaylistsWithTree(): LibraryPlaylistsResult {
         val meUser = currentUsername()
         val out = mutableListOf<Playlist>()

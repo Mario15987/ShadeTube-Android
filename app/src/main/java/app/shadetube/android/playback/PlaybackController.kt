@@ -27,7 +27,11 @@ import app.shadetube.android.model.bestUrl
 import app.shadetube.android.offline.LocalLibraryScanner
 import app.shadetube.android.offline.PodcastRepository
 import app.shadetube.android.smart.ContentFilterManager
+import app.shadetube.android.smart.PlaybackRadioSeed
+import app.shadetube.android.smart.PlaybackRadioSeedKind
 import app.shadetube.android.smart.QueueManager
+import app.shadetube.android.smart.RadioEngine
+import app.shadetube.android.smart.RadioPolicy
 import app.shadetube.android.smart.SavedQueueSnapshot
 import app.shadetube.android.social.ListenTogetherManager
 import app.shadetube.android.social.ScrobbleAndDiscordManager
@@ -74,6 +78,9 @@ data class PlaybackUiState(
     val isCached: Boolean = false,
     val sponsorBlockNotice: String? = null,
     val errorMessage: String? = null,
+    val activeRadioLabel: String? = null,
+    val isLoadingRadio: Boolean = false,
+    val radioNotice: String? = null,
 )
 
 class PlaybackController(
@@ -95,6 +102,7 @@ class PlaybackController(
     private val listenTogether: ListenTogetherManager,
     private val contentFilters: ContentFilterManager,
     private val queueManager: QueueManager,
+    private val radioEngine: RadioEngine,
     private val spotifySession: SpotifySession,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -112,6 +120,11 @@ class PlaybackController(
     private var sponsorJob: Job? = null
     private var prefetchJob: Job? = null
     private var previewResolveJob: Job? = null
+    private var radioJob: Job? = null
+    private var autoplayJob: Job? = null
+    private var queueGeneration: Long = 0L
+    private var autoplayInFlight: Boolean = false
+    private val autoplayTriedSeeds = LinkedHashSet<String>()
     private val sponsorTracker = SponsorBlockTracker()
     private var sponsorLoadedVideoId: String = ""
     private var lastPodcastSaveAtMs: Long = 0L
@@ -204,7 +217,12 @@ class PlaybackController(
             }.collect { (appSettings, snapshot, _) ->
                 audioDspHub.updateSettings(snapshot)
                 updateLoudnessGain(appSettings.loudnessMode)
-                controller?.let { mc -> applyPlaybackSpeed(mc, appSettings.playbackSpeed) }
+                controller?.let { mc ->
+                    applyPlaybackSpeed(mc, appSettings.playbackSpeed)
+                    if (appSettings.autoplayEnabled && mc.isPlaying) {
+                        checkAutoplayRefill(mc, playbackEnded = false)
+                    }
+                }
                 _uiState.update { it.copy(playbackSpeed = appSettings.playbackSpeed) }
             }
         }
@@ -308,6 +326,8 @@ class PlaybackController(
                     if (cur != null) {
                         _uiState.update { s -> s.copy(isCached = audioCache.isTrackCached(cur.id)) }
                     }
+                } else if (playbackState == Player.STATE_ENDED) {
+                    checkAutoplayRefill(mc, playbackEnded = true)
                 }
             }
 
@@ -330,6 +350,9 @@ class PlaybackController(
 
             override fun onRepeatModeChanged(repeatMode: Int) {
                 _uiState.update { it.copy(repeatMode = repeatMode) }
+                if (repeatMode == Player.REPEAT_MODE_OFF) {
+                    checkAutoplayRefill(mc, playbackEnded = false)
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -534,6 +557,7 @@ class PlaybackController(
         val resumeMs = episodes[safeIdx].positionMs.coerceAtLeast(0L)
         stopPreview()
         deviceMonitor.clearPendingReconnect()
+        bumpQueueGeneration(radioLabel = null)
         trackRegistry.registerAll(tracks)
         val mc = controller ?: return
         mc.shuffleModeEnabled = false
@@ -567,17 +591,204 @@ class PlaybackController(
                 }
                 return@launch
             }
-            // Endless Radio auto-refill when reaching last track in queue
-            if (queueManager.endlessRadioEnabled.value && !mc.hasNextMediaItem()) {
-                val existingIds = _uiState.value.queue.map { it.id }.toSet()
-                val recs = queueManager.fetchRecommendations(cur, existingIds, limit = 10)
-                if (recs.isNotEmpty()) {
-                    trackRegistry.registerAll(recs)
-                    recs.forEach { mc.addMediaItem(toMediaItem(it)) }
-                    syncFromController(mc)
+            // Proactive Autoplay refill when <= 1 track remains in queue
+            checkAutoplayRefill(mc, playbackEnded = false)
+        }
+    }
+
+    private fun bumpQueueGeneration(radioLabel: String? = null) {
+        queueGeneration++
+        autoplayJob?.cancel()
+        autoplayJob = null
+        autoplayInFlight = false
+        autoplayTriedSeeds.clear()
+        _uiState.update { it.copy(activeRadioLabel = radioLabel) }
+    }
+
+    private fun checkAutoplayRefill(mc: MediaController, playbackEnded: Boolean) {
+        val state = _uiState.value
+        val curTrack = state.currentTrack
+        val shouldTrigger = RadioPolicy.shouldTriggerAutoplay(
+            autoplayEnabled = settingsRepo.settings.value.autoplayEnabled,
+            repeatMode = mc.repeatMode,
+            queueSize = state.queue.size,
+            currentIndex = state.currentIndex,
+            currentTrackId = curTrack?.id,
+            inFlight = autoplayInFlight,
+            triedSeedsCount = autoplayTriedSeeds.size,
+            playbackEnded = playbackEnded,
+        )
+        if (!shouldTrigger) return
+
+        val gen = queueGeneration
+        val accId = spotifySession.activeAccountId.value
+        val priv = settingsRepo.settings.value.privateSession
+        val queueSnapshot = state.queue
+        val curIdxSnapshot = state.currentIndex
+        autoplayInFlight = true
+
+        autoplayJob = scope.launch {
+            try {
+                val (_, recs) = radioEngine.fetchAutoplayRecommendations(
+                    queue = queueSnapshot,
+                    currentIndex = curIdxSnapshot,
+                    triedSeeds = autoplayTriedSeeds,
+                    accountId = accId,
+                    privateSession = priv,
+                    limit = 15,
+                )
+                if (gen != queueGeneration || !settingsRepo.settings.value.autoplayEnabled || mc.repeatMode != Player.REPEAT_MODE_OFF) {
+                    return@launch
+                }
+                val liveIds = (0 until mc.mediaItemCount).map { mc.getMediaItemAt(it).mediaId }.toSet()
+                val fresh = recs.filter { it.id !in liveIds }
+                if (fresh.isEmpty()) return@launch
+
+                val insertStart = mc.mediaItemCount
+                trackRegistry.registerAll(fresh)
+                mc.addMediaItems(fresh.map(::toMediaItem))
+                syncFromController(mc)
+                saveSession()
+                if (playbackEnded || mc.playbackState == Player.STATE_ENDED) {
+                    mc.seekTo(insertStart, 0L)
+                    mc.prepare()
+                    mc.play()
+                }
+                _uiState.update { it.copy(radioNotice = "+${fresh.size}") }
+            } finally {
+                if (gen == queueGeneration) {
+                    autoplayInFlight = false
                 }
             }
         }
+    }
+
+    // --- Explicit Radio Launch (Track / Artist / Album / Playlist) ---
+
+    fun startTrackRadio(track: Track) {
+        launchRadio(
+            PlaybackRadioSeed(
+                kind = PlaybackRadioSeedKind.TRACK,
+                id = track.id,
+                name = track.name,
+                seedTrack = track,
+            ),
+        )
+    }
+
+    fun startArtistRadio(artistId: String, artistName: String) {
+        launchRadio(
+            PlaybackRadioSeed(
+                kind = PlaybackRadioSeedKind.ARTIST,
+                id = artistId,
+                name = artistName,
+            ),
+        )
+    }
+
+    fun startAlbumRadio(albumId: String, albumName: String, seedTracks: List<Track> = emptyList()) {
+        launchRadio(
+            PlaybackRadioSeed(
+                kind = PlaybackRadioSeedKind.ALBUM,
+                id = albumId,
+                name = albumName,
+                seedTracks = seedTracks,
+            ),
+        )
+    }
+
+    fun startPlaylistRadio(playlistId: String, playlistName: String, seedTracks: List<Track> = emptyList()) {
+        launchRadio(
+            PlaybackRadioSeed(
+                kind = PlaybackRadioSeedKind.PLAYLIST,
+                id = playlistId,
+                name = playlistName,
+                seedTracks = seedTracks,
+            ),
+        )
+    }
+
+    private fun launchRadio(seed: PlaybackRadioSeed) {
+        val mc = controller ?: return
+        radioJob?.cancel()
+        val accId = spotifySession.activeAccountId.value
+        val priv = settingsRepo.settings.value.privateSession
+        val label = seed.name.ifBlank { "Radio" }
+        _uiState.update { it.copy(isLoadingRadio = true, errorMessage = null) }
+
+        radioJob = scope.launch {
+            try {
+                val seedPlaying = seed.kind == PlaybackRadioSeedKind.TRACK &&
+                    _uiState.value.currentTrack?.id == seed.id &&
+                    mc.playbackState != Player.STATE_IDLE
+                val exclude = if (seed.kind == PlaybackRadioSeedKind.TRACK) setOf(seed.id) else emptySet()
+                val res = radioEngine.buildRadio(
+                    seed = seed,
+                    accountId = accId,
+                    excludeIds = exclude,
+                    privateSession = priv,
+                    limit = 35,
+                )
+                if (res.tracks.isEmpty()) {
+                    _uiState.update { it.copy(isLoadingRadio = false, radioNotice = "empty:$label") }
+                    return@launch
+                }
+
+                stopPreview()
+                deviceMonitor.clearPendingReconnect()
+                bumpQueueGeneration(radioLabel = label)
+
+                if (seedPlaying && mc.mediaItemCount > 0) {
+                    val curIdx = mc.currentMediaItemIndex.coerceIn(0, mc.mediaItemCount - 1)
+                    if (curIdx + 1 < mc.mediaItemCount) {
+                        mc.removeMediaItems(curIdx + 1, mc.mediaItemCount)
+                    }
+                    trackRegistry.registerAll(res.tracks)
+                    mc.addMediaItems(res.tracks.map(::toMediaItem))
+                    syncFromController(mc)
+                    saveSession()
+                    _uiState.update {
+                        it.copy(
+                            isLoadingRadio = false,
+                            activeRadioLabel = label,
+                            radioNotice = "queued:$label:${res.tracks.size}",
+                        )
+                    }
+                } else {
+                    val finalQueue = if (seed.kind == PlaybackRadioSeedKind.TRACK && seed.seedTrack != null) {
+                        listOf(seed.seedTrack) + res.tracks
+                    } else {
+                        res.tracks
+                    }
+                    trackRegistry.registerAll(finalQueue)
+                    mc.shuffleModeEnabled = false
+                    mc.setMediaItems(finalQueue.map(::toMediaItem), 0, 0L)
+                    applyPlaybackSpeed(mc, settingsRepo.settings.value.playbackSpeed)
+                    mc.prepare()
+                    mc.play()
+                    syncFromController(mc)
+                    saveSession()
+                    _uiState.update {
+                        it.copy(
+                            isLoadingRadio = false,
+                            activeRadioLabel = label,
+                            radioNotice = "started:$label:${finalQueue.size}",
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingRadio = false,
+                        errorMessage = e.message ?: "Failed to start radio",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissRadioNotice() {
+        _uiState.update { it.copy(radioNotice = null) }
     }
 
     private fun accumulateStreamTelemetry(deltaMs: Long) {
@@ -622,6 +833,7 @@ class PlaybackController(
             )
             val targetSnap = queueManager.switchQueue(targetQueueId, currentSnap) ?: return@launch
             val mc = controller ?: return@launch
+            bumpQueueGeneration(radioLabel = null)
             if (targetSnap.tracks.isEmpty()) {
                 mc.clearMediaItems()
                 syncFromController(mc)
@@ -667,6 +879,7 @@ class PlaybackController(
         if (playable.isEmpty()) return
         stopPreview()
         deviceMonitor.clearPendingReconnect()
+        bumpQueueGeneration(radioLabel = null)
         trackRegistry.registerAll(playable)
         val mc = controller ?: return
         val safeIdx = startIndex.coerceIn(0, playable.lastIndex)
@@ -675,8 +888,10 @@ class PlaybackController(
         applyPlaybackSpeed(mc, settingsRepo.settings.value.playbackSpeed)
         mc.prepare()
         mc.play()
+        syncFromController(mc)
         _uiState.update { it.copy(errorMessage = null, sponsorBlockNotice = null) }
         saveSession()
+        checkAutoplayRefill(mc, playbackEnded = false)
     }
 
     fun playNext(track: Track) {
@@ -710,6 +925,7 @@ class PlaybackController(
         mc.removeMediaItem(index)
         syncFromController(mc)
         saveSession()
+        checkAutoplayRefill(mc, playbackEnded = false)
     }
 
     fun jumpToIndex(index: Int) {

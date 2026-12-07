@@ -430,6 +430,35 @@ private fun ShadeTubeRoot(
         }
     }
 
+    val radioNotice = playbackState.radioNotice
+    val radioStartedFmt = stringResource(R.string.radio_started_msg)
+    val radioQueuedFmt = stringResource(R.string.radio_queued_msg)
+    val radioEmptyFmt = stringResource(R.string.radio_empty_msg)
+    val autoplayAddedFmt = stringResource(R.string.autoplay_added_msg)
+    LaunchedEffect(radioNotice) {
+        if (radioNotice != null) {
+            val msg = when {
+                radioNotice.startsWith("started:") -> {
+                    val parts = radioNotice.removePrefix("started:").split(':')
+                    radioStartedFmt.format(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "0" })
+                }
+                radioNotice.startsWith("queued:") -> {
+                    val parts = radioNotice.removePrefix("queued:").split(':')
+                    radioQueuedFmt.format(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "0" })
+                }
+                radioNotice.startsWith("empty:") -> {
+                    radioEmptyFmt.format(radioNotice.removePrefix("empty:"))
+                }
+                radioNotice.startsWith("+") -> {
+                    autoplayAddedFmt.format(radioNotice.removePrefix("+"))
+                }
+                else -> radioNotice
+            }
+            snackbarHostState.showSnackbar(msg)
+            container.playbackController.dismissRadioNotice()
+        }
+    }
+
     val backEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backEntry?.destination?.route
     val isLoginScreen = currentRoute == Routes.LOGIN
@@ -904,6 +933,7 @@ private fun ShadeTubeRoot(
                 container.downloadManager.enqueue(t)
                 scope.launch { snackbarHostState.showSnackbar("Queued download: ${t.name}") }
             },
+            onStartRadio = { container.playbackController.startTrackRadio(t) },
         )
     }
 

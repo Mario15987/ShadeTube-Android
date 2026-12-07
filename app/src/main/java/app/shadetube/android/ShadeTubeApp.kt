@@ -26,6 +26,7 @@ import app.shadetube.android.recognize.ShazamRecognizer
 import app.shadetube.android.smart.ContentFilterManager
 import app.shadetube.android.smart.QueueManager
 import app.shadetube.android.smart.RadioAndStationsRepository
+import app.shadetube.android.smart.RadioEngine
 import app.shadetube.android.social.CastEngine
 import app.shadetube.android.social.ListenTogetherManager
 import app.shadetube.android.social.ScrobbleAndDiscordManager
@@ -114,6 +115,7 @@ class AppContainer(context: Context) {
     val queueManager = QueueManager(database.namedQueueDao(), catalog)
     val radioRepo = RadioAndStationsRepository(context, http, catalog)
     val contentFilters = ContentFilterManager(context, http, database.filterDao(), database.ruleListDao())
+    val radioEngine = RadioEngine(catalog, spotifySession, contentFilters)
     val statsRepo = ListeningStatsRepository(context, http, database.listeningPlayDao())
     val scrobbler = ScrobbleAndDiscordManager(http, secureStore)
     val listenTogether = ListenTogetherManager(http)
@@ -140,6 +142,7 @@ class AppContainer(context: Context) {
         listenTogether = listenTogether,
         contentFilters = contentFilters,
         queueManager = queueManager,
+        radioEngine = radioEngine,
         spotifySession = spotifySession,
     )
     val webRemote = WebRemoteServer(context, playbackController)
@@ -160,6 +163,7 @@ class AppContainer(context: Context) {
             settings.settings.collect { s ->
                 http.applyProxy(buildProxyConfig())
                 i18n.setLanguage(s.appLanguage)
+                queueManager.setEndlessRadio(s.autoplayEnabled)
             }
         }
     }

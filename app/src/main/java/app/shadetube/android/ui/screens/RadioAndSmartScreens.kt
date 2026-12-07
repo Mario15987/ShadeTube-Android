@@ -320,8 +320,11 @@ fun RadioAndSmartScreen(
                         Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Endless Radio (auto-refill)", style = MaterialTheme.typography.titleSmall)
-                                    Switch(checked = endlessRadio, onCheckedChange = { container.queueManager.setEndlessRadio(it) })
+                                    Text(stringResource(R.string.settings_autoplay), style = MaterialTheme.typography.titleSmall)
+                                    Switch(checked = endlessRadio, onCheckedChange = { enabled ->
+                                        container.queueManager.setEndlessRadio(enabled)
+                                        scope.launch { container.settings.setAutoplayEnabled(enabled) }
+                                    })
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("Smart Shuffle", style = MaterialTheme.typography.titleSmall)

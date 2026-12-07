@@ -59,6 +59,8 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -529,6 +531,7 @@ fun TrackActionsBottomSheet(
     onWrongMatch: () -> Unit,
     onPreview: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
+    onStartRadio: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -564,6 +567,14 @@ fun TrackActionsBottomSheet(
                 label = stringResource(R.string.action_add_queue),
                 onClick = { onAddToQueue(); onDismiss() },
             )
+            if (onStartRadio != null) {
+                SheetActionItem(
+                    icon = Icons.Rounded.Radio,
+                    label = stringResource(R.string.action_start_radio),
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = { onStartRadio(); onDismiss() },
+                )
+            }
             if (canLike && track.id.startsWith("spotify:track:")) {
                 SheetActionItem(
                     icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -632,6 +643,70 @@ fun TrackActionsBottomSheet(
                     icon = Icons.Rounded.Download,
                     label = stringResource(R.string.action_download),
                     onClick = { onDismiss(); onDownload() },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EntityActionsBottomSheet(
+    title: String,
+    subtitle: String,
+    imageUrl: String?,
+    circular: Boolean = false,
+    onDismiss: () -> Unit,
+    onStartRadio: () -> Unit,
+    onOpen: (() -> Unit)? = null,
+    onPinToHome: (() -> Unit)? = null,
+    isPinned: Boolean = false,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(modifier = Modifier.padding(bottom = 24.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ArtworkImage(
+                    url = imageUrl,
+                    contentDescription = title,
+                    modifier = Modifier.size(52.dp),
+                    circular = circular,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (subtitle.isNotBlank()) {
+                        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SheetActionItem(
+                icon = Icons.Rounded.Radio,
+                label = stringResource(R.string.action_start_radio),
+                tint = MaterialTheme.colorScheme.primary,
+                onClick = { onStartRadio(); onDismiss() },
+            )
+            if (onPinToHome != null) {
+                SheetActionItem(
+                    icon = Icons.Rounded.PushPin,
+                    label = stringResource(R.string.home_pin_action),
+                    tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    onClick = { onPinToHome(); onDismiss() },
+                )
+            }
+            if (onOpen != null) {
+                SheetActionItem(
+                    icon = Icons.Rounded.PlayArrow,
+                    label = stringResource(R.string.action_open),
+                    onClick = { onOpen(); onDismiss() },
                 )
             }
         }

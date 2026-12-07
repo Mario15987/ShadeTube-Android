@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.shadetube.android.AppContainer
 import app.shadetube.android.R
+import app.shadetube.android.core.HomePin
 import app.shadetube.android.model.Album
 import app.shadetube.android.model.Artist
 import app.shadetube.android.model.LIKED_SONGS_URI
@@ -81,12 +83,22 @@ import app.shadetube.android.spotify.PlaylistTreeParser
 import app.shadetube.android.spotify.SessionState
 import app.shadetube.android.ui.components.AccountAvatarChip
 import app.shadetube.android.ui.components.ArtworkImage
+import app.shadetube.android.ui.components.EntityActionsBottomSheet
 import app.shadetube.android.ui.components.PlaylistEditorDialog
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 private enum class LibraryTab { PLAYLISTS, ALBUMS, ARTISTS }
+
+private data class LibraryEntityMenuTarget(
+    val kind: String, // "playlist" | "album" | "artist"
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val imageUrl: String?,
+    val circular: Boolean,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -118,6 +130,8 @@ fun LibraryScreen(
     var filterText by rememberSaveable { mutableStateOf("") }
     var currentFolderId by rememberSaveable { mutableStateOf("") }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var entityMenuTarget by remember { mutableStateOf<LibraryEntityMenuTarget?>(null) }
+    val homeLayout by container.homeLayout.layout.collectAsState()
 
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var playlistTree by remember { mutableStateOf(PlaylistTree()) }
@@ -531,6 +545,16 @@ fun LibraryScreen(
                                             isLikedCard = pl.id == LIKED_SONGS_URI,
                                             circular = false,
                                             onClick = { onOpenPlaylist(pl.id) },
+                                            onMoreClick = {
+                                                entityMenuTarget = LibraryEntityMenuTarget(
+                                                    kind = "playlist",
+                                                    id = pl.id,
+                                                    title = title,
+                                                    subtitle = sub,
+                                                    imageUrl = pl.images.bestUrl(160),
+                                                    circular = false,
+                                                )
+                                            },
                                         )
                                     }
                                 }
@@ -543,16 +567,37 @@ fun LibraryScreen(
                                     isLikedCard = false,
                                     circular = false,
                                     onClick = { onOpenAlbum(al.id) },
+                                    onMoreClick = {
+                                        entityMenuTarget = LibraryEntityMenuTarget(
+                                            kind = "album",
+                                            id = al.id,
+                                            title = al.name,
+                                            subtitle = al.artistLine,
+                                            imageUrl = al.images.bestUrl(160),
+                                            circular = false,
+                                        )
+                                    },
                                 )
                             }
                             LibraryTab.ARTISTS -> items(filteredArtists, key = { it.id }) { ar ->
+                                val arSub = stringResource(R.string.filter_artists)
                                 LibraryListRow(
                                     title = ar.name,
-                                    subtitle = stringResource(R.string.filter_artists),
+                                    subtitle = arSub,
                                     imageUrl = ar.images.bestUrl(160),
                                     isLikedCard = false,
                                     circular = true,
                                     onClick = { onOpenArtist(ar.id) },
+                                    onMoreClick = {
+                                        entityMenuTarget = LibraryEntityMenuTarget(
+                                            kind = "artist",
+                                            id = ar.id,
+                                            title = ar.name,
+                                            subtitle = arSub,
+                                            imageUrl = ar.images.bestUrl(160),
+                                            circular = true,
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -574,6 +619,36 @@ fun LibraryScreen(
                 }
             },
             onDismiss = { showCreateDialog = false },
+        )
+    }
+
+    entityMenuTarget?.let { target ->
+        EntityActionsBottomSheet(
+            title = target.title,
+            subtitle = target.subtitle,
+            imageUrl = target.imageUrl,
+            circular = target.circular,
+            onDismiss = { entityMenuTarget = null },
+            onStartRadio = {
+                when (target.kind) {
+                    "playlist" -> container.playbackController.startPlaylistRadio(target.id, target.title)
+                    "album" -> container.playbackController.startAlbumRadio(target.id, target.title)
+                    "artist" -> container.playbackController.startArtistRadio(target.id, target.title)
+                }
+            },
+            onOpen = {
+                when (target.kind) {
+                    "playlist" -> onOpenPlaylist(target.id)
+                    "album" -> onOpenAlbum(target.id)
+                    "artist" -> onOpenArtist(target.id)
+                }
+            },
+            onPinToHome = {
+                container.homeLayout.togglePin(
+                    HomePin(target.kind, target.id, target.title, target.subtitle, target.imageUrl.orEmpty()),
+                )
+            },
+            isPinned = homeLayout.isPinned(target.kind, target.id),
         )
     }
 }
@@ -646,12 +721,13 @@ private fun LibraryListRow(
     isLikedCard: Boolean,
     circular: Boolean,
     onClick: () -> Unit,
+    onMoreClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(start = 16.dp, end = if (onMoreClick != null) 4.dp else 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (isLikedCard && imageUrl.isNullOrBlank()) {
@@ -669,6 +745,11 @@ private fun LibraryListRow(
             Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotEmpty()) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+        }
+        if (onMoreClick != null) {
+            IconButton(onClick = onMoreClick) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

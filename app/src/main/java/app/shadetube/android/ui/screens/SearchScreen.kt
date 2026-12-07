@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import app.shadetube.android.AppContainer
 import app.shadetube.android.R
 import app.shadetube.android.catalog.ActiveCatalogSource
+import app.shadetube.android.core.HomePin
 import app.shadetube.android.core.LinkParser
 import app.shadetube.android.core.ParsedLink
 import app.shadetube.android.lyrics.GeniusLyricHit
@@ -73,12 +75,22 @@ import app.shadetube.android.model.SearchResults
 import app.shadetube.android.model.Track
 import app.shadetube.android.model.bestUrl
 import app.shadetube.android.ui.components.ArtworkImage
+import app.shadetube.android.ui.components.EntityActionsBottomSheet
 import app.shadetube.android.ui.components.MediaCard
 import app.shadetube.android.ui.components.TrackRow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class SearchFilter { ALL, SONGS, ALBUMS, ARTISTS, PLAYLISTS, PODCASTS, PROFILES, LYRICS }
+
+private data class SearchEntityMenuTarget(
+    val kind: String,
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val imageUrl: String?,
+    val circular: Boolean,
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -110,6 +122,8 @@ fun SearchScreen(
     var lyricHits by remember { mutableStateOf<List<GeniusLyricHit>>(emptyList()) }
     var activeSource by remember { mutableStateOf(container.catalog.activeSource()) }
     var moodSections by remember { mutableStateOf<List<MoodSection>>(emptyList()) }
+    var entityMenuTarget by remember { mutableStateOf<SearchEntityMenuTarget?>(null) }
+    val homeLayout by container.homeLayout.layout.collectAsState()
 
     val parsedInQuery = remember(query) { LinkParser.parse(query) }
 
@@ -405,12 +419,16 @@ fun SearchScreen(
                             }
                         } else {
                             items(res.artists, key = { it.id }) { artist ->
+                                val arSub = stringResource(R.string.filter_artists)
                                 SearchEntityRow(
                                     title = artist.name,
-                                    subtitle = stringResource(R.string.filter_artists),
+                                    subtitle = arSub,
                                     imageUrl = artist.images.bestUrl(160),
                                     circular = true,
                                     onClick = { onOpenArtist(artist.id) },
+                                    onMoreClick = {
+                                        entityMenuTarget = SearchEntityMenuTarget("artist", artist.id, artist.name, arSub, artist.images.bestUrl(160), true)
+                                    },
                                 )
                             }
                         }
@@ -446,6 +464,9 @@ fun SearchScreen(
                                     imageUrl = album.images.bestUrl(160),
                                     circular = false,
                                     onClick = { onOpenAlbum(album.id) },
+                                    onMoreClick = {
+                                        entityMenuTarget = SearchEntityMenuTarget("album", album.id, album.name, album.artistLine, album.images.bestUrl(160), false)
+                                    },
                                 )
                             }
                         }
@@ -481,6 +502,9 @@ fun SearchScreen(
                                     imageUrl = pl.images.bestUrl(160),
                                     circular = false,
                                     onClick = { onOpenPlaylist(pl.id) },
+                                    onMoreClick = {
+                                        entityMenuTarget = SearchEntityMenuTarget("playlist", pl.id, pl.name, pl.ownerName, pl.images.bestUrl(160), false)
+                                    },
                                 )
                             }
                         }
@@ -552,6 +576,36 @@ fun SearchScreen(
                 }
             }
         }
+    }
+
+    entityMenuTarget?.let { target ->
+        EntityActionsBottomSheet(
+            title = target.title,
+            subtitle = target.subtitle,
+            imageUrl = target.imageUrl,
+            circular = target.circular,
+            onDismiss = { entityMenuTarget = null },
+            onStartRadio = {
+                when (target.kind) {
+                    "playlist" -> container.playbackController.startPlaylistRadio(target.id, target.title)
+                    "album" -> container.playbackController.startAlbumRadio(target.id, target.title)
+                    "artist" -> container.playbackController.startArtistRadio(target.id, target.title)
+                }
+            },
+            onOpen = {
+                when (target.kind) {
+                    "playlist" -> onOpenPlaylist(target.id)
+                    "album" -> onOpenAlbum(target.id)
+                    "artist" -> onOpenArtist(target.id)
+                }
+            },
+            onPinToHome = {
+                container.homeLayout.togglePin(
+                    HomePin(target.kind, target.id, target.title, target.subtitle, target.imageUrl.orEmpty()),
+                )
+            },
+            isPinned = homeLayout.isPinned(target.kind, target.id),
+        )
     }
 }
 
@@ -654,12 +708,13 @@ private fun SearchEntityRow(
     imageUrl: String?,
     circular: Boolean,
     onClick: () -> Unit,
+    onMoreClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(start = 16.dp, end = if (onMoreClick != null) 4.dp else 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ArtworkImage(
@@ -673,6 +728,11 @@ private fun SearchEntityRow(
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotEmpty()) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+        }
+        if (onMoreClick != null) {
+            IconButton(onClick = onMoreClick) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

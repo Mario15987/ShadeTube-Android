@@ -193,7 +193,7 @@
     <string name="cache_used">Занято: %1$s</string>
     <string name="cache_cleared">Кэш очищен</string>
     <string name="settings_about">О приложении</string>
-    <string name="settings_version">ShadeTube Android v0.16.0 (BSD-4-Clause)</string>
+    <string name="settings_version">ShadeTube Android v0.16.1 (BSD-4-Clause)</string>
     <string name="settings_github">Исходный проект на GitHub</string>
 
     <!-- Фаза 2: Аудиодвижок, DSP, AutoEq и умное воспроизведение -->
@@ -415,4 +415,16 @@
     <string name="updates_verifying">Проверка контрольной суммы SHA-256…</string>
     <string name="updates_install_now">Установить APK</string>
     <string name="updates_check_btn">Проверить обновления</string>
+
+    <!-- Радио и автовоспроизведение -->
+    <string name="action_start_radio">Запустить радио</string>
+    <string name="radio_btn">Радио</string>
+    <string name="action_open">Открыть</string>
+    <string name="settings_autoplay">Автовоспроизведение похожих треков</string>
+    <string name="settings_autoplay_desc">Автоматически добавлять похожие треки, когда до конца очереди остаётся 1 трек или список завершён</string>
+    <string name="radio_started_msg">Радио запущено: %1$s (%2$s треков)</string>
+    <string name="radio_queued_msg">Радио добавлено далее: %1$s (+%2$s)</string>
+    <string name="radio_empty_msg">Не удалось подобрать похожие треки для %1$s</string>
+    <string name="autoplay_added_msg">Автовоспроизведение: добавлено %1$s похожих треков</string>
+    <string name="radio_active_badge">Радио: %1$s</string>
 </resources>
