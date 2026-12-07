@@ -16,15 +16,33 @@
 <table>
   <tr>
     <td align="center">
-      <img src="docs/screenshots/home.jpg" alt="Главная лента ShadeTube Android" width="300" />
+      <img src="docs/screenshots/now_playing.jpg" alt="Плеер Сейчас играет ShadeTube Android" width="240" />
+      <br />
+      <sub><b>Сейчас играет</b> — градиент обложки, бейдж <code>OPUS • 48 kHz</code>, EQ/Video/Визуализатор</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/visualizer.jpg" alt="Визуализатор 120 Гц ShadeTube Android" width="240" />
+      <br />
+      <sub><b>Визуализатор 120 Гц</b> — живой FFT-спектр в палитре обложки (Столбцы / Кольцо / Волна / Аврора)</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/home.jpg" alt="Главная лента ShadeTube Android" width="240" />
       <br />
       <sub><b>Главная</b> — персональные станции, полки и мини-плеер в чистом AMOLED</sub>
     </td>
+  </tr>
+  <tr>
     <td align="center">
-      <img src="docs/screenshots/search.jpg" alt="Поиск, настроения и жанры ShadeTube Android" width="300" />
+      <img src="docs/screenshots/playlist.jpg" alt="Плейлист Spotify ShadeTube Android" width="240" />
+      <br />
+      <sub><b>Плейлист</b> — динамический акцент, закрепление на Главной, офлайн-загрузка и автосинхронизация</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/search.jpg" alt="Поиск, настроения и жанры ShadeTube Android" width="240" />
       <br />
       <sub><b>Поиск</b> — мгновенный поиск, перехват ссылок из буфера, настроения и жанры</sub>
     </td>
+    <td></td>
   </tr>
 </table>
 
