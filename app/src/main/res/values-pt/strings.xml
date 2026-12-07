@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_home">Início</string>
+    <string name="nav_search">Pesquisar</string>
+    <string name="nav_library">Biblioteca</string>
+    <string name="nav_settings">Configurações</string>
+    <string name="greeting_morning">Bom dia</string>
+    <string name="greeting_afternoon">Boa tarde</string>
+    <string name="greeting_evening">Boa noite</string>
+    <string name="greeting_night">Boa noite</string>
+    <string name="settings_appearance">Aparência</string>
+    <string name="settings_theme">Tema</string>
+    <string name="settings_language">Idioma</string>
+    <string name="settings_playback">Reprodução e áudio</string>
+    <string name="settings_about">Sobre</string>
+    <string name="theme_studio_title">Estúdio de temas</string>
+    <string name="home_pinned_shelf">Fixados</string>
+    <string name="home_customize_title">Personalizar início</string>
+    <string name="updates_check_btn">Verificar atualizações</string>
+    <string name="updates_auto_check">Verificar atualizações automaticamente</string>
+    <string name="stats_title">Estatísticas</string>
+    <string name="downloads_title">Downloads</string>
+    <string name="local_files_title">Arquivos locais</string>
+    <string name="podcasts_title">Podcasts</string>
+    <string name="audiobooks_title">Audiolivros</string>
+</resources>

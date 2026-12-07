@@ -1,0 +1,733 @@
+package app.shadetube.android.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import app.shadetube.android.AppContainer
+import app.shadetube.android.R
+import app.shadetube.android.core.AltSourceMode
+import app.shadetube.android.core.AppLanguage
+import app.shadetube.android.core.CatalogPreference
+import app.shadetube.android.core.I18nManager
+import app.shadetube.android.core.ProxyConfig
+import app.shadetube.android.core.ProxyMode
+import app.shadetube.android.core.ProxySupport
+import app.shadetube.android.core.ProxyTestResult
+import app.shadetube.android.core.UpdateUiState
+import app.shadetube.android.spotify.SessionState
+import app.shadetube.android.ui.components.ArtworkImage
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    container: AppContainer,
+    bottomPadding: Dp,
+    snackbarHostState: SnackbarHostState,
+    onOpenLogin: () -> Unit,
+    onOpenAccountSwitcher: () -> Unit,
+    onOpenAudioStudio: () -> Unit,
+    onOpenThemeStudio: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings by container.settings.settings.collectAsState()
+    val sessionState by container.spotifySession.state.collectAsState()
+    val accounts by container.spotifySession.accounts.collectAsState()
+    val updateState by container.updater.state.collectAsState()
+    var cacheBytes by remember { mutableLongStateOf(container.audioCache.cacheSizeBytes()) }
+    val clearedMsg = stringResource(R.string.cache_cleared)
+    val proxySavedMsg = stringResource(R.string.proxy_saved)
+
+    // Proxy editor local state
+    var proxyMode by remember(settings.proxyMode) { mutableStateOf(settings.proxyMode) }
+    var proxyHost by remember(settings.proxyHost) { mutableStateOf(settings.proxyHost) }
+    var proxyPort by remember(settings.proxyPort) {
+        mutableStateOf(if (settings.proxyPort > 0) settings.proxyPort.toString() else "")
+    }
+    var proxyUser by remember(settings.proxyUsername) { mutableStateOf(settings.proxyUsername) }
+    val proxyPassState = rememberTextFieldState(initialText = container.getProxyPassword())
+    var proxyBypassLocal by remember(settings.proxyBypassLocal) { mutableStateOf(settings.proxyBypassLocal) }
+    var testingProxy by remember { mutableStateOf(false) }
+    var proxyTestResult by remember { mutableStateOf<ProxyTestResult?>(null) }
+
+    // AltSource custom URL state
+    var customAltUrl by remember(settings.altSourceCustomUrl) { mutableStateOf(settings.altSourceCustomUrl) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding + 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            Text(stringResource(R.string.nav_settings), style = MaterialTheme.typography.headlineMedium)
+        }
+
+        // Account & Catalog
+        item {
+            SettingsCard(title = stringResource(R.string.settings_account)) {
+                when (val s = sessionState) {
+                    is SessionState.SignedIn -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ArtworkImage(
+                                url = s.profile.imageUrl,
+                                contentDescription = s.profile.name,
+                                modifier = Modifier.size(44.dp),
+                                circular = true,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(s.profile.name.ifEmpty { s.profile.username }, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    stringResource(R.string.signed_in_as, s.profile.username),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedButton(onClick = onOpenAccountSwitcher) {
+                                Text(
+                                    if (accounts.size > 1) "${stringResource(R.string.switch_account)} (${accounts.size})"
+                                    else stringResource(R.string.accounts_title),
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.not_signed_in),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (accounts.isNotEmpty()) {
+                                OutlinedButton(onClick = onOpenAccountSwitcher) {
+                                    Text(stringResource(R.string.switch_account))
+                                }
+                            } else {
+                                Button(onClick = onOpenLogin) {
+                                    Text(stringResource(R.string.connect_spotify))
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(stringResource(R.string.settings_catalog_mode), style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = settings.catalogPreference == CatalogPreference.AUTO,
+                        onClick = { scope.launch { container.settings.setCatalogPreference(CatalogPreference.AUTO) } },
+                        label = { Text(stringResource(R.string.catalog_auto)) },
+                    )
+                    FilterChip(
+                        selected = settings.catalogPreference == CatalogPreference.YTMUSIC,
+                        onClick = { scope.launch { container.settings.setCatalogPreference(CatalogPreference.YTMUSIC) } },
+                        label = { Text(stringResource(R.string.catalog_ytm)) },
+                    )
+                }
+            }
+        }
+
+        // Backup Audio Sources (Piped / Invidious / SoundCloud)
+        item {
+            SettingsCard(title = stringResource(R.string.settings_altsource)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val modes = listOf(
+                        AltSourceMode.OFF to stringResource(R.string.altsource_off),
+                        AltSourceMode.PIPED to stringResource(R.string.altsource_piped),
+                        AltSourceMode.INVIDIOUS to stringResource(R.string.altsource_invidious),
+                    )
+                    modes.forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.altSourceMode == mode,
+                            onClick = { scope.launch { container.settings.setAltSourceMode(mode) } },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (settings.altSourceMode != AltSourceMode.OFF) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = customAltUrl,
+                        onValueChange = { customAltUrl = it },
+                        label = { Text(stringResource(R.string.altsource_custom_url)) },
+                        placeholder = { Text("https://...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { scope.launch { container.settings.setAltSourceCustomUrl(customAltUrl) } },
+                    ) {
+                        Text(stringResource(R.string.apply))
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+                    SettingsToggleRow(
+                        title = stringResource(R.string.altsource_soundcloud),
+                        subtitle = stringResource(R.string.altsource_soundcloud_desc),
+                        checked = settings.altSoundCloudEnabled,
+                        onCheckedChange = { scope.launch { container.settings.setAltSoundCloudEnabled(it) } },
+                    )
+                }
+            }
+        }
+
+        // Network & Proxy (HTTP / SOCKS5h)
+        item {
+            SettingsCard(title = stringResource(R.string.settings_network)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val pModes = listOf(
+                        ProxyMode.SYSTEM to stringResource(R.string.proxy_mode_system),
+                        ProxyMode.OFF to stringResource(R.string.proxy_mode_off),
+                        ProxyMode.HTTP to stringResource(R.string.proxy_mode_http),
+                        ProxyMode.SOCKS5 to stringResource(R.string.proxy_mode_socks5),
+                    )
+                    pModes.forEach { (mode, label) ->
+                        FilterChip(
+                            selected = proxyMode == mode,
+                            onClick = {
+                                proxyMode = mode
+                                proxyTestResult = null
+                                if (mode == ProxyMode.SYSTEM || mode == ProxyMode.OFF) {
+                                    scope.launch {
+                                        container.settings.setProxySettings(
+                                            mode = mode,
+                                            host = proxyHost,
+                                            port = proxyPort.toIntOrNull() ?: 0,
+                                            username = proxyUser,
+                                            bypassLocal = proxyBypassLocal,
+                                        )
+                                        snackbarHostState.showSnackbar(proxySavedMsg)
+                                    }
+                                }
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                if (proxyMode == ProxyMode.HTTP || proxyMode == ProxyMode.SOCKS5) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = proxyHost,
+                            onValueChange = { proxyHost = it; proxyTestResult = null },
+                            label = { Text(stringResource(R.string.proxy_host)) },
+                            placeholder = { Text("127.0.0.1") },
+                            singleLine = true,
+                            modifier = Modifier.weight(2f),
+                        )
+                        OutlinedTextField(
+                            value = proxyPort,
+                            onValueChange = { proxyPort = it.filter { ch -> ch in '0'..'9' }.take(5); proxyTestResult = null },
+                            label = { Text(stringResource(R.string.proxy_port)) },
+                            placeholder = { Text("1080") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = proxyUser,
+                            onValueChange = { proxyUser = it },
+                            label = { Text(stringResource(R.string.proxy_username)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedSecureTextField(
+                            state = proxyPassState,
+                            label = { Text(stringResource(R.string.proxy_password)) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    SettingsToggleRow(
+                        title = stringResource(R.string.proxy_bypass_local),
+                        subtitle = "localhost, .local, LAN",
+                        checked = proxyBypassLocal,
+                        onCheckedChange = { proxyBypassLocal = it },
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (proxyMode == ProxyMode.HTTP || proxyMode == ProxyMode.SOCKS5) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    container.saveProxyPassword(proxyPassState.text.toString())
+                                    container.settings.setProxySettings(
+                                        mode = proxyMode,
+                                        host = proxyHost,
+                                        port = proxyPort.toIntOrNull() ?: 0,
+                                        username = proxyUser,
+                                        bypassLocal = proxyBypassLocal,
+                                    )
+                                    snackbarHostState.showSnackbar(proxySavedMsg)
+                                }
+                            },
+                        ) {
+                            Text(stringResource(R.string.apply))
+                        }
+                    }
+                    OutlinedButton(
+                        enabled = !testingProxy,
+                        onClick = {
+                            scope.launch {
+                                testingProxy = true
+                                proxyTestResult = null
+                                val cfg = ProxyConfig(
+                                    mode = proxyMode,
+                                    host = proxyHost,
+                                    port = proxyPort.toIntOrNull() ?: 0,
+                                    username = proxyUser,
+                                    password = proxyPassState.text.toString(),
+                                    bypassLocal = proxyBypassLocal,
+                                )
+                                proxyTestResult = ProxySupport.testConnection(cfg)
+                                testingProxy = false
+                            }
+                        },
+                    ) {
+                        if (testingProxy) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.proxy_testing))
+                        } else {
+                            Text(stringResource(R.string.proxy_test))
+                        }
+                    }
+                }
+                proxyTestResult?.let { res ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = res.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (res.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+
+        // Appearance & 11-Language Localization
+        item {
+            SettingsCard(title = stringResource(R.string.settings_appearance)) {
+                Button(
+                    onClick = onOpenThemeStudio,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.theme_studio_title))
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.theme_studio_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.settings_theme), style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = settings.themePresetId == "system",
+                        onClick = { scope.launch { container.settings.setThemePresetId("system") } },
+                        label = { Text(stringResource(R.string.theme_system)) },
+                    )
+                    container.themeStudio.builtInPresets.forEach { preset ->
+                        FilterChip(
+                            selected = settings.themePresetId == preset.id,
+                            onClick = { scope.launch { container.settings.setThemePresetId(preset.id) } },
+                            label = { Text(preset.name) },
+                        )
+                    }
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Spacer(Modifier.height(8.dp))
+                    SettingsToggleRow(
+                        title = stringResource(R.string.settings_dynamic_color),
+                        subtitle = stringResource(R.string.settings_dynamic_color_desc),
+                        checked = settings.dynamicColor,
+                        onCheckedChange = { scope.launch { container.settings.setDynamicColor(it) } },
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.settings_language), style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = settings.appLanguage == AppLanguage.SYSTEM,
+                        onClick = { scope.launch { container.settings.setAppLanguage(AppLanguage.SYSTEM) } },
+                        label = { Text(stringResource(R.string.lang_system)) },
+                    )
+                    I18nManager.SUPPORTED_LANGUAGES.forEach { desc ->
+                        FilterChip(
+                            selected = settings.appLanguage == desc.language,
+                            onClick = { scope.launch { container.settings.setAppLanguage(desc.language) } },
+                            label = { Text(desc.nativeName) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Playback & Audio
+        item {
+            SettingsCard(title = stringResource(R.string.settings_playback)) {
+                Button(
+                    onClick = onOpenAudioStudio,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.audio_studio_title))
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.audio_studio_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 10.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.private_session),
+                    subtitle = stringResource(R.string.private_session_desc),
+                    checked = settings.privateSession,
+                    onCheckedChange = { scope.launch { container.settings.setPrivateSession(it) } },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_data_saver),
+                    subtitle = stringResource(R.string.settings_data_saver_desc),
+                    checked = settings.dataSaver,
+                    onCheckedChange = { scope.launch { container.settings.setDataSaver(it) } },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_sponsorblock),
+                    subtitle = stringResource(R.string.settings_sponsorblock_desc),
+                    checked = settings.sponsorBlockEnabled,
+                    onCheckedChange = { scope.launch { container.settings.setSponsorBlockEnabled(it) } },
+                )
+            }
+        }
+
+        // Storage & Cache
+        item {
+            SettingsCard(title = stringResource(R.string.settings_storage)) {
+                Text(stringResource(R.string.settings_cache_limit), style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(128, 256, 512, 1024).forEach { mb ->
+                        FilterChip(
+                            selected = settings.audioCacheLimitMb == mb,
+                            onClick = { scope.launch { container.settings.setAudioCacheLimitMb(mb) } },
+                            label = { Text("$mb MB") },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text(stringResource(R.string.settings_clear_audio_cache), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            stringResource(R.string.cache_used, formatBytes(cacheBytes)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = {
+                        container.audioCache.clearCache()
+                        cacheBytes = container.audioCache.cacheSizeBytes()
+                        scope.launch { snackbarHostState.showSnackbar(clearedMsg) }
+                    }) {
+                        Text(stringResource(R.string.settings_clear_audio_cache))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        container.matchService.clearAllCaches()
+                        scope.launch { snackbarHostState.showSnackbar(clearedMsg) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.settings_clear_match_cache))
+                }
+            }
+        }
+
+        // Scrobbling & Discord (Phase 5)
+        item {
+            val lfmKeyState = rememberTextFieldState(container.scrobbler.getLastFmApiKey())
+            val lfmSecretState = rememberTextFieldState(container.scrobbler.getLastFmApiSecret())
+            val lfmSkState = rememberTextFieldState(container.scrobbler.getLastFmSessionKey())
+            val lbTokenState = rememberTextFieldState(container.scrobbler.getListenBrainzToken())
+            val discordState = rememberTextFieldState(container.scrobbler.getDiscordToken())
+
+            SettingsCard(title = stringResource(R.string.scrobble_section)) {
+                OutlinedSecureTextField(state = lbTokenState, label = { Text("ListenBrainz User Token") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                OutlinedSecureTextField(state = lfmKeyState, label = { Text("Last.fm API Key") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                OutlinedSecureTextField(state = lfmSecretState, label = { Text("Last.fm API Secret") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                OutlinedSecureTextField(state = lfmSkState, label = { Text("Last.fm Session Key") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                OutlinedSecureTextField(state = discordState, label = { Text("Discord Gateway Token (optional)") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                Button(onClick = {
+                    container.scrobbler.saveListenBrainzToken(lbTokenState.text.toString())
+                    container.scrobbler.saveLastFmCredentials(
+                        lfmKeyState.text.toString(),
+                        lfmSecretState.text.toString(),
+                        lfmSkState.text.toString(),
+                    )
+                    container.scrobbler.saveDiscordToken(discordState.text.toString())
+                    scope.launch { snackbarHostState.showSnackbar("Integrations saved (Keystore)") }
+                }) {
+                    Text(stringResource(R.string.apply))
+                }
+            }
+        }
+
+        // About & GitHub Releases Updater
+        item {
+            SettingsCard(title = stringResource(R.string.settings_about)) {
+                Text(stringResource(R.string.settings_version), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.updates_auto_check),
+                    subtitle = stringResource(R.string.updates_auto_check_desc),
+                    checked = settings.autoCheckUpdates,
+                    onCheckedChange = { scope.launch { container.settings.setAutoCheckUpdates(it) } },
+                )
+                Spacer(Modifier.height(8.dp))
+                when (val u = updateState) {
+                    is UpdateUiState.Checking -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.updates_checking), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    is UpdateUiState.UpToDate -> {
+                        Text(
+                            stringResource(R.string.updates_up_to_date, u.currentVersion),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    is UpdateUiState.NoReleases -> {
+                        Text(
+                            stringResource(R.string.updates_none_yet),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    is UpdateUiState.Available -> {
+                        Text(
+                            stringResource(R.string.updates_available, u.release.version),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (u.release.body.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                u.release.body.take(220),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (u.apkAsset != null) {
+                                Button(onClick = {
+                                    scope.launch { container.updater.downloadAndVerifyApk(u.release, u.apkAsset) }
+                                }) {
+                                    Text(stringResource(R.string.updates_download_apk))
+                                }
+                            } else if (u.release.htmlUrl.isNotEmpty()) {
+                                Button(onClick = {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.release.htmlUrl)))
+                                }) {
+                                    Text(stringResource(R.string.updates_open_release))
+                                }
+                            }
+                            OutlinedButton(onClick = {
+                                scope.launch { container.updater.skipVersion(u.release.version) }
+                            }) {
+                                Text(stringResource(R.string.updates_skip))
+                            }
+                        }
+                    }
+                    is UpdateUiState.Downloading -> {
+                        val pct = if (u.totalBytes > 0) ((u.downloadedBytes * 100L) / u.totalBytes).toInt() else 0
+                        Text(
+                            "${stringResource(R.string.updates_downloading, u.release.version)} ($pct% • ${formatBytes(u.downloadedBytes)})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    is UpdateUiState.Verifying -> {
+                        Text(stringResource(R.string.updates_verifying), style = MaterialTheme.typography.bodySmall)
+                    }
+                    is UpdateUiState.ReadyToInstall -> {
+                        Text(
+                            "SHA-256 verified (${u.sha256Hex.take(12)}…)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Button(onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                                val permIntent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:${context.packageName}"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(permIntent)
+                            } else {
+                                context.startActivity(container.updater.createInstallIntent(u.apkFile))
+                            }
+                        }) {
+                            Text(stringResource(R.string.updates_install_now))
+                        }
+                    }
+                    is UpdateUiState.Error -> {
+                        Text(u.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    UpdateUiState.Idle -> {}
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    enabled = updateState !is UpdateUiState.Checking && updateState !is UpdateUiState.Downloading,
+                    onClick = { scope.launch { container.updater.checkForUpdates(force = true) } },
+                ) {
+                    Text(stringResource(R.string.updates_check_btn))
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.settings_github),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/shadesofdeath/ShadeTube")),
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = title.uppercase(),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.height(10.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "%d KB".format(bytes / 1024L)
+    else -> "$bytes B"
+}

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_home">Головна</string>
+    <string name="nav_search">Пошук</string>
+    <string name="nav_library">Медіатека</string>
+    <string name="nav_settings">Налаштування</string>
+    <string name="greeting_morning">Доброго ранку</string>
+    <string name="greeting_afternoon">Доброго дня</string>
+    <string name="greeting_evening">Доброго вечора</string>
+    <string name="greeting_night">Доброї ночі</string>
+    <string name="settings_appearance">Вигляд</string>
+    <string name="settings_theme">Тема</string>
+    <string name="settings_language">Мова</string>
+    <string name="settings_playback">Відтворення та звук</string>
+    <string name="settings_about">Про програму</string>
+    <string name="theme_studio_title">Студія тем</string>
+    <string name="home_pinned_shelf">Закріплені</string>
+    <string name="home_customize_title">Налаштувати Головну</string>
+    <string name="updates_check_btn">Перевірити оновлення</string>
+    <string name="updates_auto_check">Автоперевірка оновлень GitHub</string>
+    <string name="stats_title">Статистика</string>
+    <string name="downloads_title">Завантаження</string>
+    <string name="local_files_title">Локальні файли</string>
+    <string name="podcasts_title">Подкасти</string>
+    <string name="audiobooks_title">Аудіокниги</string>
+</resources>

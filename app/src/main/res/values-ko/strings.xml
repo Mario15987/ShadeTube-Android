@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_home">홈</string>
+    <string name="nav_search">검색</string>
+    <string name="nav_library">라이브러리</string>
+    <string name="nav_settings">설정</string>
+    <string name="greeting_morning">좋은 아침입니다</string>
+    <string name="greeting_afternoon">안녕하세요</string>
+    <string name="greeting_evening">좋은 저녁입니다</string>
+    <string name="greeting_night">안녕히 주무세요</string>
+    <string name="settings_appearance">테마 및 모양</string>
+    <string name="settings_theme">테마</string>
+    <string name="settings_language">언어</string>
+    <string name="settings_playback">재생 및 오디오</string>
+    <string name="settings_about">정보</string>
+    <string name="theme_studio_title">테마 스튜디오</string>
+    <string name="home_pinned_shelf">고정됨</string>
+    <string name="home_customize_title">홈 화면 편집</string>
+    <string name="updates_check_btn">업데이트 확인</string>
+    <string name="updates_auto_check">자동 업데이트 확인</string>
+    <string name="stats_title">통계</string>
+    <string name="downloads_title">다운로드</string>
+    <string name="local_files_title">로컬 파일</string>
+    <string name="podcasts_title">팟캐스트</string>
+    <string name="audiobooks_title">오디오북</string>
+</resources>

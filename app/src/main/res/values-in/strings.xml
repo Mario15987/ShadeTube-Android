@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_home">Beranda</string>
+    <string name="nav_search">Cari</string>
+    <string name="nav_library">Koleksi</string>
+    <string name="nav_settings">Pengaturan</string>
+    <string name="greeting_morning">Selamat pagi</string>
+    <string name="greeting_afternoon">Selamat siang</string>
+    <string name="greeting_evening">Selamat sore</string>
+    <string name="greeting_night">Selamat malam</string>
+    <string name="settings_appearance">Tampilan</string>
+    <string name="settings_theme">Tema</string>
+    <string name="settings_language">Bahasa</string>
+    <string name="settings_playback">Pemutaran &amp; audio</string>
+    <string name="settings_about">Tentang</string>
+    <string name="theme_studio_title">Studio Tema</string>
+    <string name="home_pinned_shelf">Disematkan</string>
+    <string name="home_customize_title">Sesuaikan Beranda</string>
+    <string name="updates_check_btn">Periksa pembaruan</string>
+    <string name="updates_auto_check">Periksa pembaruan otomatis</string>
+    <string name="stats_title">Statistik</string>
+    <string name="downloads_title">Unduhan</string>
+    <string name="local_files_title">File lokal</string>
+    <string name="podcasts_title">Podcast</string>
+    <string name="audiobooks_title">Buku audio</string>
+</resources>
