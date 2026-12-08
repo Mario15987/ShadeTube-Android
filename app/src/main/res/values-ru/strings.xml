@@ -197,7 +197,7 @@
     <string name="cache_used">Занято: %1$s</string>
     <string name="cache_cleared">Кэш очищен</string>
     <string name="settings_about">О приложении</string>
-    <string name="settings_version">ShadeTube Android v0.16.4 (BSD-4-Clause)</string>
+    <string name="settings_version">ShadeTube Android v0.16.5 (BSD-4-Clause)</string>
     <string name="settings_github">Исходный проект на GitHub</string>
 
     <!-- Фаза 2: Аудиодвижок, DSP, AutoEq и умное воспроизведение -->
@@ -416,9 +416,13 @@
     <string name="updates_open_release">Открыть релиз</string>
     <string name="updates_skip">Пропустить</string>
     <string name="updates_downloading">Скачивается %1$s</string>
-    <string name="updates_verifying">Проверка контрольной суммы SHA-256…</string>
+    <string name="updates_verifying">Проверка размера, SHA-256 и подписи APK…</string>
     <string name="updates_install_now">Установить APK</string>
     <string name="updates_check_btn">Проверить обновления</string>
+    <string name="updates_no_compatible_apk">В релизе нет подписанного APK, совместимого с текущей сборкой. Откройте страницу релиза на GitHub.</string>
+    <string name="updates_verified_summary">Проверено: %1$s • SHA-256 %2$s…</string>
+    <string name="updates_verified_sig_ok">Подпись и совместимость версии APK подтверждены</string>
+    <string name="updates_retry_download">Повторить загрузку</string>
 
     <!-- Радио и автовоспроизведение -->
     <string name="action_start_radio">Запустить радио</string>

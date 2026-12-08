@@ -3,7 +3,6 @@ package app.shadetube.android.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +31,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
@@ -1041,6 +1041,21 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                        if (u.apkAsset != null) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "${u.apkAsset.name} • ${formatBytes(u.apkAsset.sizeBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.updates_no_compatible_apk),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                         if (u.release.body.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
                             Text(
@@ -1050,7 +1065,7 @@ fun SettingsScreen(
                             )
                         }
                         Spacer(Modifier.height(8.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (u.apkAsset != null) {
                                 Button(onClick = {
                                     scope.launch { container.updater.downloadAndVerifyApk(u.release, u.apkAsset) }
@@ -1059,7 +1074,9 @@ fun SettingsScreen(
                                 }
                             } else if (u.release.htmlUrl.isNotEmpty()) {
                                 Button(onClick = {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.release.htmlUrl)))
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.release.htmlUrl)))
+                                    }
                                 }) {
                                     Text(stringResource(R.string.updates_open_release))
                                 }
@@ -1072,39 +1089,128 @@ fun SettingsScreen(
                         }
                     }
                     is UpdateUiState.Downloading -> {
-                        val pct = if (u.totalBytes > 0) ((u.downloadedBytes * 100L) / u.totalBytes).toInt() else 0
+                        val hasTotal = u.totalBytes > 0L
+                        val pct = if (hasTotal) ((u.downloadedBytes * 100L) / u.totalBytes).toInt().coerceIn(0, 100) else 0
+                        val sizePart = if (hasTotal) {
+                            "${formatBytes(u.downloadedBytes)} / ${formatBytes(u.totalBytes)}"
+                        } else {
+                            formatBytes(u.downloadedBytes)
+                        }
                         Text(
-                            "${stringResource(R.string.updates_downloading, u.release.version)} ($pct% • ${formatBytes(u.downloadedBytes)})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    is UpdateUiState.Verifying -> {
-                        Text(stringResource(R.string.updates_verifying), style = MaterialTheme.typography.bodySmall)
-                    }
-                    is UpdateUiState.ReadyToInstall -> {
-                        Text(
-                            "SHA-256 verified (${u.sha256Hex.take(12)}…)",
+                            "${stringResource(R.string.updates_downloading, u.release.version)} ($pct% • $sizePart)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
                         Spacer(Modifier.height(6.dp))
-                        Button(onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-                                val permIntent = Intent(
-                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                    Uri.parse("package:${context.packageName}"),
-                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(permIntent)
-                            } else {
-                                context.startActivity(container.updater.createInstallIntent(u.apkFile))
+                        if (hasTotal) {
+                            LinearProgressIndicator(
+                                progress = { (u.downloadedBytes.toFloat() / u.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    is UpdateUiState.Verifying -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.updates_verifying), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    is UpdateUiState.ReadyToInstall -> {
+                        Text(
+                            text = stringResource(
+                                R.string.updates_verified_summary,
+                                "${u.assetName} (${formatBytes(u.fileSizeBytes)})",
+                                u.sha256Hex.take(12),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (u.signatureVerified) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = stringResource(R.string.updates_verified_sig_ok),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (!u.statusNotice.isNullOrBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = u.statusNotice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(10.dp),
+                                )
                             }
-                        }) {
-                            Text(stringResource(R.string.updates_install_now))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(onClick = { container.updater.launchInstall(context, u) }) {
+                                Text(stringResource(R.string.updates_install_now))
+                            }
+                            if (u.release.htmlUrl.isNotEmpty()) {
+                                OutlinedButton(onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.release.htmlUrl)))
+                                    }
+                                }) {
+                                    Text(stringResource(R.string.updates_open_release))
+                                }
+                            }
                         }
                     }
                     is UpdateUiState.Error -> {
-                        Text(u.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = u.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                if (u.hint.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = u.hint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (u.failedAsset != null || u.release?.htmlUrl?.isNotEmpty() == true) {
+                                    Spacer(Modifier.height(8.dp))
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (u.release != null && u.failedAsset != null) {
+                                            Button(onClick = {
+                                                scope.launch { container.updater.downloadAndVerifyApk(u.release, u.failedAsset) }
+                                            }) {
+                                                Text(stringResource(R.string.updates_retry_download))
+                                            }
+                                        }
+                                        val releaseUrl = u.release?.htmlUrl.orEmpty()
+                                        if (releaseUrl.isNotEmpty()) {
+                                            OutlinedButton(onClick = {
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)))
+                                                }
+                                            }) {
+                                                Text(stringResource(R.string.updates_open_release))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     UpdateUiState.Idle -> {}
                 }

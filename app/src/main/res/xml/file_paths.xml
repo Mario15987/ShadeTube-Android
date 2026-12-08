@@ -2,5 +2,6 @@
 <paths>
     <cache-path name="share_cards" path="share/" />
     <cache-path name="updates" path="updates/" />
+    <files-path name="updates_files" path="updates/" />
     <files-path name="exports" path="exports/" />
 </paths>

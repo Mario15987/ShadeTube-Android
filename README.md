@@ -1,6 +1,6 @@
 # ShadeTube Android
 
-[![Version](https://img.shields.io/badge/version-0.16.4-DDFF47?style=flat-square&labelColor=0B0B0B)](https://github.com/Mario15987/ShadeTube-Android/releases/tag/v0.16.4)
+[![Version](https://img.shields.io/badge/version-0.16.5-DDFF47?style=flat-square&labelColor=0B0B0B)](https://github.com/Mario15987/ShadeTube-Android/releases/tag/v0.16.5)
 [![Android](https://img.shields.io/badge/Android-10%2B%20(API%2029–35)-1ED760?style=flat-square&labelColor=0B0B0B)](#установка)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-88C0D0?style=flat-square&labelColor=0B0B0B)](#сборка-из-исходников)
 [![License](https://img.shields.io/badge/License-BSD--4--Clause-A69E93?style=flat-square&labelColor=0B0B0B)](LICENSE)
@@ -48,7 +48,16 @@
 
 ---
 
-## Что нового в v0.16.4
+## Что нового в v0.16.5
+
+- **Исправлена ошибка Android «Приложение не установлено» при обновлении изнутри (`AppUpdater` + `build.gradle.kts`)**:
+  - Устранена главная причина ошибки: выбор ассета (`pickAndroidApkAsset`) больше никогда не скачивает `*-unsigned.apk` и подбирает подписанный APK под тип текущей сборки (`debug`/`release`) и архитектуру (`arm64-v8a`).
+  - Конфигурация `app/build.gradle.kts` обновлена для стабильной подписи обеих сборок (`debug` и `release` без конфликта сертификатов; `release` автоматически подписывается тем же стабильным ключом, если не задан отдельный `keystore.properties`), благодаря чему компактный R8-релиз (`ShadeTube-0.16.5-arm64-v8a-release.apk`) готов к установке поверх существующего приложения без удаления.
+  - Загрузка APK переведена в `filesDir/updates/` с атомарной записью `.part`, `flush/fsync`, проверкой точного размера (`Content-Length` / размер ассета), точной сверкой **SHA-256** для конкретного файла, проверкой целостности ZIP/`AndroidManifest.xml` и предпроверкой через `PackageManager` (`applicationId`, `versionCode`, подпись и совместимость ABI) до запуска системного установщика.
+  - Усилен `FileProvider` (`file_paths.xml`, `<queries>` для `application/vnd.android.package-archive`, `ClipData`, `FLAG_GRANT_READ_URI_PERMISSION`) и добавлены понятные карточки ошибок с подсказками (сеть, неполный файл, ошибка SHA-256, конфликт подписи/версии, разрешение на неизвестные источники) и кнопкой повтора в `SettingsScreen`.
+- **Тесты**: расширено до **80 модульных тестов** (+`AppUpdaterVerificationTest`).
+
+### В предыдущем обновлении (v0.16.4)
 
 - **Интерактивный «ИИ Диджей» в стиле Spotify DJ (`AiDjEngine` + `AiDjVoiceHost`)**:
   - Непрерывный эфир со сменой тематических музыкальных блоков (любимая ротация, свежие открытия, смена вайба, ностальгия по эпохе, пик энергии, чилл, редкие треки, свободные запросы) и предзагрузкой следующего блока без пауз.
@@ -149,7 +158,7 @@
 - **Язык и UI**: Kotlin 2.4, Jetpack Compose (Material 3, Edge-to-Edge, 120 Гц), Coroutines / Flow
 - **Медиа и звук**: AndroidX Media3 (`ExoPlayer`, `MediaLibraryService`, кастомный float32/double64 DSP)
 - **Хранение и сеть**: Room (SQLite + KSP), DataStore Preferences, Android Keystore, OkHttp 5, Coil 3, `kotlinx.serialization`
-- **Тесты**: 76 модульных тестов, покрывающих все 6 фаз и новые модули (DSP/Media3 pipeline, AiDjBroadcast & DjPromptParser, NowPlayingLayout & QualityBadgeSpec, PlaybackFailureGuard, MusicSourceRegistry & YouTube Web, SoundCloud, Radio & Autoplay, LocaleSafety & i18n, TagWriter, парсеры RSS/TTML/KRC/YRC, PoW, AudioAligner, Camelot/SmartReorder, RuleLists, AES-GCM/ECDH JamCrypto, Shazam, Theme Studio WCAG, HomeLayout, CLDR i18n, SemVer Updater).
+- **Тесты**: 80 модульных тестов, покрывающих все 6 фаз и новые модули (DSP/Media3 pipeline, AppUpdaterVerification, AiDjBroadcast & DjPromptParser, NowPlayingLayout & QualityBadgeSpec, PlaybackFailureGuard, MusicSourceRegistry & YouTube Web, SoundCloud, Radio & Autoplay, LocaleSafety & i18n, TagWriter, парсеры RSS/TTML/KRC/YRC, PoW, AudioAligner, Camelot/SmartReorder, RuleLists, AES-GCM/ECDH JamCrypto, Shazam, Theme Studio WCAG, HomeLayout, CLDR i18n, SemVer Updater).
 
 Подробная архитектурная спецификация и чек-лист портирования находятся в [ANDROID_ROADMAP.md](ANDROID_ROADMAP.md).
 
@@ -158,7 +167,7 @@
 ## Установка
 
 1. Перейдите в раздел **[Releases](https://github.com/Mario15987/ShadeTube-Android/releases/latest)**.
-2. Для быстрой установки на **Samsung Galaxy S25 Ultra** (или любое устройство Android 10+ `arm64-v8a`) скачайте готовый подписанный `ShadeTube-0.16.4-debug.apk` (или подпишите компактный R8 `ShadeTube-0.16.4-arm64-v8a-release-unsigned.apk` своим ключом).
+2. Для быстрой установки на **Samsung Galaxy S25 Ultra** (или любое устройство Android 10+ `arm64-v8a`) скачайте компактный подписанный R8 APK `ShadeTube-0.16.5-arm64-v8a-release.apk` (~13 МБ) или отладочный `ShadeTube-0.16.5-debug.apk`.
 3. Разрешите установку из неизвестных источников и установите APK.
 
 ---
@@ -171,7 +180,7 @@
 git clone https://github.com/Mario15987/ShadeTube-Android.git
 cd ShadeTube-Android
 
-# Запуск всех 76 модульных тестов и сборка Debug APK
+# Запуск всех 80 модульных тестов и сборка Debug APK
 ./gradlew testDebugUnitTest assembleDebug
 
 # Сборка оптимизированного Release APK (arm64-v8a, R8 + shrinkResources)

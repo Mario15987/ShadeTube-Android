@@ -28,20 +28,28 @@ android {
         applicationId = "app.shadetube.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 164
-        versionName = "0.16.4"
+        versionCode = 165
+        versionName = "0.16.5"
     }
 
+    val releaseStorePath = keystoreProperties.getProperty("storeFile")
+        ?.takeIf { it.isNotBlank() }
+        ?: System.getenv("SHADETUBE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    val releaseStoreFile = releaseStorePath?.let { rootProject.file(it) }
+    val hasReleaseKeystore = releaseStoreFile?.exists() == true
+
     signingConfigs {
-        if (keystorePropertiesFile.exists()) {
+        if (hasReleaseKeystore) {
             create("release") {
-                val storePath = keystoreProperties.getProperty("storeFile")
-                if (!storePath.isNullOrBlank()) {
-                    storeFile = rootProject.file(storePath)
-                }
+                storeFile = releaseStoreFile
                 storePassword = keystoreProperties.getProperty("storePassword")
+                    ?: System.getenv("SHADETUBE_KEYSTORE_PASSWORD")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
+                    ?: System.getenv("SHADETUBE_KEY_ALIAS")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
+                    ?: System.getenv("SHADETUBE_KEY_PASSWORD")
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
     }
@@ -49,6 +57,7 @@ android {
     buildTypes {
         debug {
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
             ndk {
                 abiFilters += listOf("arm64-v8a", "x86_64")
             }
@@ -63,7 +72,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // Use the dedicated release keystore when configured; otherwise fall back to the
+            // machine's stable debug keystore so release APKs stay signed, installable, and
+            // signature-compatible with debug builds instead of producing an unsigned APK.
             signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
         }
     }
 

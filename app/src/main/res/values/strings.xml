@@ -197,7 +197,7 @@
     <string name="cache_used">%1$s used</string>
     <string name="cache_cleared">Cache cleared</string>
     <string name="settings_about">About</string>
-    <string name="settings_version">ShadeTube Android v0.16.4 (BSD-4-Clause)</string>
+    <string name="settings_version">ShadeTube Android v0.16.5 (BSD-4-Clause)</string>
     <string name="settings_github">Upstream project on GitHub</string>
 
     <!-- Phase 2: Audio Engine, DSP, AutoEq & Smart Playback -->
@@ -416,9 +416,13 @@
     <string name="updates_open_release">Open Release Page</string>
     <string name="updates_skip">Skip version</string>
     <string name="updates_downloading">Downloading %1$s</string>
-    <string name="updates_verifying">Verifying SHA-256 checksum…</string>
+    <string name="updates_verifying">Verifying SHA-256, size &amp; APK signature…</string>
     <string name="updates_install_now">Install APK</string>
     <string name="updates_check_btn">Check for updates</string>
+    <string name="updates_no_compatible_apk">No signed APK compatible with this build was found in the release. Open GitHub to pick a file manually.</string>
+    <string name="updates_verified_summary">Verified: %1$s • SHA-256 %2$s…</string>
+    <string name="updates_verified_sig_ok">APK signature &amp; version compatibility confirmed</string>
+    <string name="updates_retry_download">Retry download</string>
 
     <!-- Radio & Autoplay -->
     <string name="action_start_radio">Start Radio</string>
