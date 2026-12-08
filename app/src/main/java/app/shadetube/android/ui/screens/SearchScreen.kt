@@ -74,6 +74,10 @@ import app.shadetube.android.model.MoodSection
 import app.shadetube.android.model.SearchResults
 import app.shadetube.android.model.Track
 import app.shadetube.android.model.bestUrl
+import app.shadetube.android.model.formatDurationMs
+import app.shadetube.android.soundcloud.SoundCloudParser
+import app.shadetube.android.sources.MusicSourceId
+import app.shadetube.android.youtube.YouTubeWebParser
 import app.shadetube.android.ui.components.ArtworkImage
 import app.shadetube.android.ui.components.EntityActionsBottomSheet
 import app.shadetube.android.ui.components.MediaCard
@@ -116,6 +120,7 @@ fun SearchScreen(
     val sessionState by container.spotifySession.state.collectAsState()
     var query by rememberSaveable { mutableStateOf(initialQuery) }
     var filter by rememberSaveable { mutableStateOf(SearchFilter.ALL) }
+    var selectedSourceCode by rememberSaveable { mutableStateOf("") } // "" = Auto (priority order)
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var results by remember { mutableStateOf<SearchResults?>(null) }
@@ -144,19 +149,29 @@ fun SearchScreen(
             .onSuccess { moodSections = it }
     }
 
-    LaunchedEffect(query, settings.catalogPreference, sessionState) {
+    val enabledSources = remember(settings.enabledSources, settings.sourcePriority, sessionState) {
+        container.sourceRegistry.orderedEnabledSources(includeUnavailable = false)
+    }
+
+    LaunchedEffect(query, selectedSourceCode, settings.catalogPreference, settings.enabledSources, settings.sourcePriority, sessionState) {
+        val chosenId = MusicSourceId.fromCode(selectedSourceCode)
+        val validChosen = chosenId?.takeIf { id -> enabledSources.any { it.id == id } }
+        if (selectedSourceCode.isNotEmpty() && validChosen == null) {
+            selectedSourceCode = ""
+        }
+        val overrideSrc = validChosen?.let { ActiveCatalogSource.fromSourceId(it) }
         val trimmed = query.trim()
         if (trimmed.isEmpty() || LinkParser.parse(trimmed) != null) {
             if (trimmed.isEmpty()) results = null
             loading = false
             error = null
-            activeSource = container.catalog.activeSource()
+            activeSource = overrideSrc ?: container.catalog.activeSource()
             return@LaunchedEffect
         }
         delay(300L)
         loading = true
         error = null
-        runCatching { container.catalog.search(trimmed) }
+        runCatching { container.catalog.search(trimmed, sourceOverride = overrideSrc) }
             .onSuccess { (src, res) ->
                 activeSource = src
                 results = res
@@ -221,6 +236,27 @@ fun SearchScreen(
                 }),
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            if (enabledSources.size > 1) {
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        val autoLbl = sourceLabelFor(container.catalog.activeSource())
+                        FilterChip(
+                            selected = selectedSourceCode.isEmpty(),
+                            onClick = { selectedSourceCode = "" },
+                            label = { Text("${stringResource(R.string.search_source_auto)} ($autoLbl)") },
+                        )
+                    }
+                    items(enabledSources, key = { it.id.code }) { src ->
+                        FilterChip(
+                            selected = selectedSourceCode == src.id.code,
+                            onClick = { selectedSourceCode = src.id.code },
+                            label = { Text(sourceLabelFor(ActiveCatalogSource.fromSourceId(src.id))) },
+                        )
+                    }
+                }
+            }
 
             if (parsedInQuery != null) {
                 Spacer(Modifier.height(8.dp))
@@ -307,9 +343,7 @@ fun SearchScreen(
                         }
                     } else {
                         item {
-                            val srcLabel = stringResource(
-                                if (activeSource == ActiveCatalogSource.SPOTIFY) R.string.source_spotify else R.string.source_ytmusic,
-                            )
+                            val srcLabel = sourceLabelFor(activeSource)
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
@@ -487,8 +521,16 @@ fun SearchScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     items(res.playlists, key = { it.id }) { pl ->
+                                        val plSub = buildList {
+                                            when {
+                                                SoundCloudParser.isSoundCloudId(pl.id) -> add("SoundCloud")
+                                                YouTubeWebParser.isYouTubeId(pl.id) -> add("YouTube")
+                                            }
+                                            if (pl.ownerName.isNotEmpty()) add(pl.ownerName)
+                                            if (pl.durationMs > 0L) add(formatDurationMs(pl.durationMs.toInt().coerceAtLeast(0)))
+                                        }.joinToString(" • ")
                                         MediaCard(
-                                            item = CardItem(CardKind.PLAYLIST, pl.id, pl.name, pl.ownerName, pl.images),
+                                            item = CardItem(CardKind.PLAYLIST, pl.id, pl.name, plSub, pl.images),
                                             onClick = { onOpenPlaylist(pl.id) },
                                         )
                                     }
@@ -496,14 +538,23 @@ fun SearchScreen(
                             }
                         } else {
                             items(res.playlists, key = { it.id }) { pl ->
+                                val plSub = buildList {
+                                    when {
+                                        SoundCloudParser.isSoundCloudId(pl.id) -> add("SoundCloud")
+                                        YouTubeWebParser.isYouTubeId(pl.id) -> add("YouTube")
+                                    }
+                                    if (pl.ownerName.isNotEmpty()) add(pl.ownerName)
+                                    if (pl.totalTracks > 0) add("${pl.totalTracks}")
+                                    if (pl.durationMs > 0L) add(formatDurationMs(pl.durationMs.toInt().coerceAtLeast(0)))
+                                }.joinToString(" • ")
                                 SearchEntityRow(
                                     title = pl.name,
-                                    subtitle = pl.ownerName,
+                                    subtitle = plSub,
                                     imageUrl = pl.images.bestUrl(160),
                                     circular = false,
                                     onClick = { onOpenPlaylist(pl.id) },
                                     onMoreClick = {
-                                        entityMenuTarget = SearchEntityMenuTarget("playlist", pl.id, pl.name, pl.ownerName, pl.images.bestUrl(160), false)
+                                        entityMenuTarget = SearchEntityMenuTarget("playlist", pl.id, pl.name, plSub, pl.images.bestUrl(160), false)
                                     },
                                 )
                             }
@@ -608,6 +659,17 @@ fun SearchScreen(
         )
     }
 }
+
+@Composable
+private fun sourceLabelFor(source: ActiveCatalogSource): String = stringResource(
+    when (source) {
+        ActiveCatalogSource.SPOTIFY -> R.string.source_spotify
+        ActiveCatalogSource.YOUTUBE -> R.string.source_youtube
+        ActiveCatalogSource.SOUNDCLOUD -> R.string.source_soundcloud
+        ActiveCatalogSource.LOCAL -> R.string.source_local
+        ActiveCatalogSource.YTMUSIC -> R.string.source_ytmusic
+    },
+)
 
 @Composable
 private fun TopResultCard(

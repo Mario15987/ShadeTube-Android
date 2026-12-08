@@ -79,9 +79,14 @@ class PreviewPlayer(
             // Pick start position around 35% of duration, skipping any overlapping SponsorBlock segment
             val durationMs = (track.durationMs.takeIf { it > 0 } ?: (resolved.match.durationSec * 1000)).toLong()
             var startMs = if (durationMs > 30_000L) (durationMs * 0.35).toLong() else 0L
-            val sbSegments = runCatching {
-                sponsorBlock.fetchSegments(resolved.match.videoId)
-            }.getOrDefault(emptyList())
+            val sbSegments = if (resolved.match.videoId.isNotEmpty() &&
+                !resolved.match.videoId.startsWith("sc:") &&
+                !resolved.match.videoId.startsWith("local:")
+            ) {
+                runCatching { sponsorBlock.fetchSegments(resolved.match.videoId) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
             val normalized = SponsorBlockClient.normalize(sbSegments, durationMs)
             for (seg in normalized) {
                 if (startMs in seg.startMs until seg.endMs) {

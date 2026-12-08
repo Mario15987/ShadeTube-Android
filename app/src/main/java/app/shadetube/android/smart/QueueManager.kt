@@ -127,6 +127,15 @@ class QueueManager(
             val out = mutableListOf<Track>()
             val seen = excludeIds.toMutableSet().apply { add(seedTrack.id) }
 
+            // 0. Delegate first to the modular MusicSource owning this track (SoundCloud, YouTube, Local, etc.)
+            val owner = catalog.registry.ownerForEntity(seedTrack.id)
+            if (owner != null) {
+                val seed = PlaybackRadioSeed(PlaybackRadioSeedKind.TRACK, seedTrack.id, seedTrack.name, seedTrack = seedTrack)
+                runCatching { owner.radio(seed, limit) }.getOrDefault(emptyList()).forEach { t ->
+                    if (seen.add(t.id) && out.size < limit) out.add(t)
+                }
+            }
+
             // 1. If YouTube Music videoId available, pull YTM Radio/Up Next queue
             val vid = seedTrack.videoId.ifEmpty {
                 if (seedTrack.id.startsWith(YtMusicParser.TRACK_PREFIX)) seedTrack.id.removePrefix(YtMusicParser.TRACK_PREFIX) else ""

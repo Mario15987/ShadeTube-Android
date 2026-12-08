@@ -11,6 +11,10 @@
     <!-- Sources & Status -->
     <string name="source_spotify">Spotify</string>
     <string name="source_ytmusic">YT Music</string>
+    <string name="source_youtube">YouTube</string>
+    <string name="source_soundcloud">SoundCloud</string>
+    <string name="source_local">Local Files</string>
+    <string name="search_source_auto">Auto</string>
     <string name="connect_spotify">Connect Spotify</string>
     <string name="sign_in_cookie">Sign in with cookie</string>
     <string name="browse_ytmusic">Browse YouTube Music</string>
@@ -135,9 +139,9 @@
     <string name="action_unlike">Remove from Liked Songs</string>
     <string name="action_go_album">Go to album</string>
     <string name="action_go_artist">Go to artist</string>
-    <string name="action_wrong_match">Change YouTube source</string>
-    <string name="match_picker_title">Choose YouTube source</string>
-    <string name="match_picker_search_hint">Search YouTube manually or paste video ID…</string>
+    <string name="action_wrong_match">Choose another source / variant</string>
+    <string name="match_picker_title">Choose source &amp; variant</string>
+    <string name="match_picker_search_hint">Search sources manually or paste URL / ID…</string>
     <string name="match_score">Match %1$d%%</string>
     <string name="match_pinned">Pinned</string>
 
@@ -193,7 +197,7 @@
     <string name="cache_used">%1$s used</string>
     <string name="cache_cleared">Cache cleared</string>
     <string name="settings_about">About</string>
-    <string name="settings_version">ShadeTube Android v0.16.2 (BSD-4-Clause)</string>
+    <string name="settings_version">ShadeTube Android v0.16.3 (BSD-4-Clause)</string>
     <string name="settings_github">Upstream project on GitHub</string>
 
     <!-- Phase 2: Audio Engine, DSP, AutoEq & Smart Playback -->
@@ -431,4 +435,53 @@
     <!-- Language safety fallback -->
     <string name="lang_fallback_notice">Could not apply language (%1$s). Reverted to system language.</string>
     <string name="lang_switch_failed">Failed to switch language (%1$s). Previous language kept.</string>
+
+    <!-- SoundCloud & AI DJ -->
+    <string name="catalog_soundcloud">SoundCloud</string>
+    <string name="settings_soundcloud">SoundCloud</string>
+    <string name="sc_enable_standalone">Enable SoundCloud source</string>
+    <string name="sc_enable_standalone_desc">Search tracks, artists, sets &amp; albums, open links, and include in Radio &amp; AI DJ</string>
+    <string name="sc_enable_fallback">Backup stream fallback</string>
+    <string name="sc_enable_fallback_desc">Try SoundCloud automatically when YouTube / Piped / Invidious streams fail</string>
+    <string name="sc_allow_previews">Allow 30s Go+ previews</string>
+    <string name="sc_allow_previews_desc">Play 30-second previews instead of skipping Go+ restricted tracks</string>
+    <string name="sc_unavailable_behavior">When a track is unavailable / geo-blocked</string>
+    <string name="sc_behavior_skip">Auto-skip to next</string>
+    <string name="sc_behavior_youtube">Fallback to YouTube</string>
+    <string name="sc_behavior_stop">Stop with error</string>
+    <string name="sc_client_id_label">Custom Client ID (optional, auto if empty)</string>
+    <string name="sc_oauth_label">OAuth Token (optional, Keystore encrypted)</string>
+    <string name="sc_save_creds">Save credentials</string>
+    <string name="sc_test_btn">Test SoundCloud</string>
+    <string name="sc_creds_saved">SoundCloud credentials saved (Keystore)</string>
+    <string name="ai_dj_title">AI DJ</string>
+    <string name="ai_dj_subtitle">Adaptive mix from your taste, time of day, harmonic flow &amp; SoundCloud</string>
+    <string name="ai_dj_prompt_hint">Mood, genre or artist vibe (optional)…</string>
+    <string name="ai_dj_start">Start AI DJ</string>
+    <string name="ai_dj_include_sc">Include SoundCloud</string>
+    <string name="ai_dj_only_sc">SoundCloud only</string>
+    <string name="settings_sources_priority">Music sources &amp; priority</string>
+    <string name="settings_sources_priority_desc">Enable/disable providers and reorder search &amp; stream fallback priority</string>
+
+    <!-- Playback failure guard & diagnostics -->
+    <string name="playback_error_title">Playback failed</string>
+    <string name="playback_error_stopped_title">Auto-skip paused after consecutive errors</string>
+    <string name="playback_error_skipping_title">Track failed — switching to next</string>
+    <string name="playback_reason_stream_unavailable">Stream unavailable or restricted</string>
+    <string name="playback_reason_source_error">Music source error</string>
+    <string name="playback_reason_network_error">Network or timeout error</string>
+    <string name="playback_reason_decoder_error">Audio decoding error</string>
+    <string name="playback_reason_empty_stream">Stream ended with no audio</string>
+    <string name="playback_reason_content_filtered">Blocked by content filter</string>
+    <string name="playback_reason_unknown">Playback error</string>
+    <string name="playback_action_choose_source">Choose source</string>
+    <string name="playback_action_retry">Retry</string>
+    <string name="playback_action_diagnostics">Log</string>
+    <string name="playback_diag_title">Playback diagnostics log</string>
+    <string name="playback_diag_empty">No playback errors recorded yet.</string>
+    <string name="playback_diag_copy">Copy log</string>
+    <string name="playback_diag_copied">Diagnostics log copied</string>
+    <string name="playback_diag_clear">Clear</string>
+    <string name="track_source_error_badge">Error</string>
+    <string name="track_pick_source_cd">Choose another source</string>
 </resources>

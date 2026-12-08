@@ -191,8 +191,12 @@ class DownloadManager(
                     _progress.update { it + (track.id to 0.70f) }
                 }
 
-                // Step 2: SponsorBlock segments
-                val segments = if (cutSponsorBlock && resolved.match.videoId.isNotEmpty()) {
+                // Step 2: SponsorBlock segments (YouTube & YT Music streams only)
+                val segments = if (cutSponsorBlock &&
+                    resolved.match.videoId.isNotEmpty() &&
+                    !resolved.match.videoId.startsWith("sc:") &&
+                    !resolved.match.videoId.startsWith("local:")
+                ) {
                     val cats = settingsRepo.settings.value.sponsorBlockCategories.toList()
                     val rawSegs = sponsorBlock.fetchSegments(resolved.match.videoId, cats)
                     SponsorBlockClient.normalize(rawSegs, track.durationMs.toLong())

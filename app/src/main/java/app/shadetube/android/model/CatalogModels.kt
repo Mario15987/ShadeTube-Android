@@ -33,6 +33,19 @@ data class AlbumRef(
 )
 
 @Serializable
+data class PlaybackVariant(
+    val sourceId: String,
+    val mediaId: String,
+    val title: String,
+    val subtitle: String = "",
+    val durationSec: Int = 0,
+    val score: Double = 0.0,
+    val thumbnailUrl: String = "",
+    val isPreview: Boolean = false,
+    val manual: Boolean = false,
+)
+
+@Serializable
 data class Track(
     val id: String,
     val name: String,
@@ -44,9 +57,36 @@ data class Track(
     val playable: Boolean = true,
     val videoId: String = "",
     val uid: String = "",
+    val source: String = "",
+    val genre: String = "",
+    val isPreview: Boolean = false,
+    val availabilityNote: String = "",
+    val variants: List<PlaybackVariant> = emptyList(),
 ) {
     val artistLine: String
         get() = artists.joinToString(", ") { it.name }.ifBlank { "Unknown Artist" }
+
+    val effectiveSource: String
+        get() = when {
+            source.isNotEmpty() -> source
+            id.startsWith("sc:") -> "soundcloud"
+            id.startsWith("ytv:") -> "youtube"
+            id.startsWith("spotify:") -> "spotify"
+            id.startsWith("yt:") || id.startsWith("ytm:") || videoId.isNotEmpty() -> "ytmusic"
+            id.startsWith("local:") -> "local"
+            id.startsWith("podcast:") -> "podcast"
+            id.startsWith("radio:") -> "radio"
+            else -> "unknown"
+        }
+
+    val isSoundCloud: Boolean
+        get() = effectiveSource == "soundcloud"
+
+    val isRegularYouTube: Boolean
+        get() = effectiveSource == "youtube"
+
+    val isLocal: Boolean
+        get() = effectiveSource == "local"
 }
 
 @Serializable
@@ -87,6 +127,7 @@ data class Playlist(
     val owned: Boolean = false,
     val editable: Boolean = false,
     val addedAtSec: Long = 0L,
+    val durationMs: Long = 0L,
 )
 
 @Serializable

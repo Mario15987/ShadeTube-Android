@@ -11,6 +11,10 @@
     <!-- Sources & Status -->
     <string name="source_spotify">Spotify</string>
     <string name="source_ytmusic">YT Music</string>
+    <string name="source_youtube">YouTube</string>
+    <string name="source_soundcloud">SoundCloud</string>
+    <string name="source_local">Локальные</string>
+    <string name="search_source_auto">Авто</string>
     <string name="connect_spotify">Подключить Spotify</string>
     <string name="sign_in_cookie">Войти по cookie</string>
     <string name="browse_ytmusic">Открыть YouTube Music</string>
@@ -135,9 +139,9 @@
     <string name="action_unlike">Убрать из любимых</string>
     <string name="action_go_album">Перейти к альбому</string>
     <string name="action_go_artist">Перейти к артисту</string>
-    <string name="action_wrong_match">Выбрать другой источник YouTube</string>
-    <string name="match_picker_title">Источник на YouTube</string>
-    <string name="match_picker_search_hint">Поиск по YouTube или ID видео…</string>
+    <string name="action_wrong_match">Выбрать другой источник / вариант</string>
+    <string name="match_picker_title">Выбор источника и варианта</string>
+    <string name="match_picker_search_hint">Поиск по источникам или ссылка / ID…</string>
     <string name="match_score">Совпадение %1$d%%</string>
     <string name="match_pinned">Закреплено</string>
 
@@ -193,7 +197,7 @@
     <string name="cache_used">Занято: %1$s</string>
     <string name="cache_cleared">Кэш очищен</string>
     <string name="settings_about">О приложении</string>
-    <string name="settings_version">ShadeTube Android v0.16.2 (BSD-4-Clause)</string>
+    <string name="settings_version">ShadeTube Android v0.16.3 (BSD-4-Clause)</string>
     <string name="settings_github">Исходный проект на GitHub</string>
 
     <!-- Фаза 2: Аудиодвижок, DSP, AutoEq и умное воспроизведение -->
@@ -431,4 +435,53 @@
     <!-- Безопасный откат языка -->
     <string name="lang_fallback_notice">Не удалось применить язык (%1$s). Выполнен безопасный откат на системный язык.</string>
     <string name="lang_switch_failed">Не удалось переключить язык (%1$s). Сохранён предыдущий язык.</string>
+
+    <!-- SoundCloud и ИИ Диджей -->
+    <string name="catalog_soundcloud">SoundCloud</string>
+    <string name="settings_soundcloud">SoundCloud</string>
+    <string name="sc_enable_standalone">Включить SoundCloud как источник</string>
+    <string name="sc_enable_standalone_desc">Поиск треков, артистов, сетов и альбомов, ссылки, Радио и ИИ Диджей</string>
+    <string name="sc_enable_fallback">Резервный фоллбэк потоков</string>
+    <string name="sc_enable_fallback_desc">Автоматически пробовать SoundCloud при недоступности YouTube / Piped / Invidious</string>
+    <string name="sc_allow_previews">Разрешить 30-сек. превью (Go+)</string>
+    <string name="sc_allow_previews_desc">Воспроизводить 30-сек. превью вместо пропуска треков с ограничением Go+</string>
+    <string name="sc_unavailable_behavior">При недоступном или заблокированном треке</string>
+    <string name="sc_behavior_skip">Пропустить к следующему</string>
+    <string name="sc_behavior_youtube">Найти на YouTube</string>
+    <string name="sc_behavior_stop">Остановить с ошибкой</string>
+    <string name="sc_client_id_label">Свой Client ID (необязательно, авто если пусто)</string>
+    <string name="sc_oauth_label">OAuth-токен (необязательно, шифруется в Keystore)</string>
+    <string name="sc_save_creds">Сохранить ключи</string>
+    <string name="sc_test_btn">Проверить SoundCloud</string>
+    <string name="sc_creds_saved">Ключи SoundCloud сохранены (Keystore)</string>
+    <string name="ai_dj_title">ИИ Диджей</string>
+    <string name="ai_dj_subtitle">Адаптивный сет по вашим вкусам, времени суток, гармонии и трекам SoundCloud</string>
+    <string name="ai_dj_prompt_hint">Настроение, жанр или артист (необязательно)…</string>
+    <string name="ai_dj_start">Запустить ИИ Диджея</string>
+    <string name="ai_dj_include_sc">С SoundCloud</string>
+    <string name="ai_dj_only_sc">Только SoundCloud</string>
+    <string name="settings_sources_priority">Источники музыки и приоритет</string>
+    <string name="settings_sources_priority_desc">Включение провайдеров по отдельности и порядок приоритета поиска и фоллбэка</string>
+
+    <!-- Защита от сбоев воспроизведения и диагностика -->
+    <string name="playback_error_title">Не удалось воспроизвести</string>
+    <string name="playback_error_stopped_title">Автопереход остановлен после серии сбоев</string>
+    <string name="playback_error_skipping_title">Сбой трека — переход к следующему</string>
+    <string name="playback_reason_stream_unavailable">Поток недоступен или ограничен</string>
+    <string name="playback_reason_source_error">Ошибка источника музыки</string>
+    <string name="playback_reason_network_error">Ошибка сети или таймаут</string>
+    <string name="playback_reason_decoder_error">Ошибка декодирования аудио</string>
+    <string name="playback_reason_empty_stream">Поток завершился без звука</string>
+    <string name="playback_reason_content_filtered">Скрыто фильтром контента</string>
+    <string name="playback_reason_unknown">Ошибка воспроизведения</string>
+    <string name="playback_action_choose_source">Выбрать источник</string>
+    <string name="playback_action_retry">Повторить</string>
+    <string name="playback_action_diagnostics">Лог</string>
+    <string name="playback_diag_title">Журнал диагностики воспроизведения</string>
+    <string name="playback_diag_empty">Ошибок воспроизведения пока не зафиксировано.</string>
+    <string name="playback_diag_copy">Копировать лог</string>
+    <string name="playback_diag_copied">Лог диагностики скопирован</string>
+    <string name="playback_diag_clear">Очистить</string>
+    <string name="track_source_error_badge">Сбой</string>
+    <string name="track_pick_source_cd">Выбрать другой источник</string>
 </resources>

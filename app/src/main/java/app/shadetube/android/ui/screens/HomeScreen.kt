@@ -69,8 +69,11 @@ import app.shadetube.android.model.Track
 import app.shadetube.android.spotify.SessionState
 import app.shadetube.android.ui.components.AccountAvatarChip
 import app.shadetube.android.ui.components.ShelfSection
+import app.shadetube.android.ui.theme.ShadeLocalCyan
+import app.shadetube.android.ui.theme.ShadeSoundCloudOrange
 import app.shadetube.android.ui.theme.ShadeSpotifyGreen
 import app.shadetube.android.ui.theme.ShadeVolt
+import app.shadetube.android.ui.theme.ShadeYouTubeClassicRed
 import app.shadetube.android.ui.theme.ShadeYoutubeRed
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -126,7 +129,13 @@ fun HomeScreen(
         refreshing = false
     }
 
-    LaunchedEffect(sessionState, activeAccountId, settings.catalogPreference) {
+    LaunchedEffect(
+        sessionState,
+        activeAccountId,
+        settings.catalogPreference,
+        settings.enabledSources,
+        settings.sourcePriority,
+    ) {
         load(isRefresh = false)
     }
 
@@ -471,8 +480,20 @@ fun ShadeTubeLogoMark(modifier: Modifier = Modifier) {
 
 @Composable
 fun SourceBadgePill(source: ActiveCatalogSource) {
-    val isSpotify = source == ActiveCatalogSource.SPOTIFY
-    val dotColor = if (isSpotify) ShadeSpotifyGreen else ShadeYoutubeRed
+    val dotColor = when (source) {
+        ActiveCatalogSource.SPOTIFY -> ShadeSpotifyGreen
+        ActiveCatalogSource.YOUTUBE -> ShadeYouTubeClassicRed
+        ActiveCatalogSource.SOUNDCLOUD -> ShadeSoundCloudOrange
+        ActiveCatalogSource.LOCAL -> ShadeLocalCyan
+        ActiveCatalogSource.YTMUSIC -> ShadeYoutubeRed
+    }
+    val labelRes = when (source) {
+        ActiveCatalogSource.SPOTIFY -> R.string.source_spotify
+        ActiveCatalogSource.YOUTUBE -> R.string.source_youtube
+        ActiveCatalogSource.SOUNDCLOUD -> R.string.source_soundcloud
+        ActiveCatalogSource.LOCAL -> R.string.source_local
+        ActiveCatalogSource.YTMUSIC -> R.string.source_ytmusic
+    }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(999.dp),
@@ -486,7 +507,7 @@ fun SourceBadgePill(source: ActiveCatalogSource) {
             }
             Spacer(Modifier.width(6.dp))
             Text(
-                text = stringResource(if (isSpotify) R.string.source_spotify else R.string.source_ytmusic),
+                text = stringResource(labelRes),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

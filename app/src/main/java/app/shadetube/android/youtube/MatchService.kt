@@ -3,8 +3,17 @@ package app.shadetube.android.youtube
 import android.content.Context
 import app.shadetube.android.core.AltSourceMode
 import app.shadetube.android.core.HttpClient
+import app.shadetube.android.core.SecureStore
 import app.shadetube.android.core.SettingsRepository
+import app.shadetube.android.core.SoundCloudUnavailableMode
+import app.shadetube.android.model.PlaybackVariant
 import app.shadetube.android.model.Track
+import app.shadetube.android.soundcloud.SoundCloudParser
+import app.shadetube.android.soundcloud.SoundCloudService
+import app.shadetube.android.soundcloud.SoundCloudStreamResult
+import app.shadetube.android.soundcloud.SoundCloudUnavailableReason
+import app.shadetube.android.sources.MusicSourceId
+import app.shadetube.android.sources.MusicSourceRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,6 +31,7 @@ data class YouTubeMatch(
     val score: Double = 0.0,
     val manual: Boolean = false,
     val thumbnailUrl: String = "",
+    val sourceId: String = "youtube",
 )
 
 data class AudioStreamInfo(
@@ -44,17 +54,28 @@ data class ResolvedTrack(
 
 class NoMatchError(message: String) : Exception(message)
 class StreamRefusedError(message: String) : Exception(message)
+class TrackUnavailableException(
+    val reason: SoundCloudUnavailableReason,
+    message: String,
+) : Exception(message)
 
 class MatchService(
     private val context: Context,
     private val http: HttpClient,
     val innerTube: InnerTubeClient,
     private val settingsRepo: SettingsRepository,
+    secureStore: SecureStore,
 ) {
-    private val matcher = TrackMatcher(innerTube)
+    val matcher = TrackMatcher(innerTube)
     val altSource = AltSourceClient(context, http)
-    private val soundCloud = SoundCloudClient(http, altSource)
+    val soundCloud = SoundCloudService(http, secureStore, altSource)
+    @Volatile
+    private var sourceRegistry: MusicSourceRegistry? = null
     private val cacheFile = File(context.filesDir, "matches.json")
+
+    fun bindSourceRegistry(registry: MusicSourceRegistry) {
+        sourceRegistry = registry
+    }
     private val json = Json { ignoreUnknownKeys = true }
 
     private val lock = Any()
@@ -91,6 +112,22 @@ class MatchService(
         saveMatches()
     }
 
+    fun pinVariant(trackId: String, variant: PlaybackVariant) {
+        pin(
+            trackId,
+            YouTubeMatch(
+                videoId = variant.mediaId,
+                title = variant.title,
+                channel = variant.subtitle,
+                durationSec = variant.durationSec,
+                score = variant.score,
+                manual = true,
+                thumbnailUrl = variant.thumbnailUrl,
+                sourceId = variant.sourceId,
+            ),
+        )
+    }
+
     fun forgetStream(videoId: String) = synchronized(lock) {
         streams.keys.removeAll { it.startsWith("$videoId|") }
     }
@@ -109,24 +146,230 @@ class MatchService(
         refresh: Boolean = false,
     ): ResolvedTrack {
         val settings = settingsRepo.settings.value
-        return try {
-            val cached = cachedMatch(track.id)
-            if (refresh && cached != null) {
-                ResolvedTrack(cached, stream(cached.videoId, lowQuality, bypassCache = true))
-            } else {
-                resolve(track, lowQuality)
+
+        // 1. Honor explicit user-pinned variant across ANY source (YouTube, YT Music, SoundCloud, Local)
+        val pinned = cachedMatch(track.id)?.takeIf { it.manual }
+        if (pinned != null) {
+            return when (pinned.sourceId) {
+                MusicSourceId.LOCAL.code -> ResolvedTrack(
+                    match = pinned,
+                    stream = AudioStreamInfo(
+                        url = pinned.videoId,
+                        mimeType = "audio/*",
+                        codec = "local",
+                        source = "local",
+                        fetchedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                MusicSourceId.SOUNDCLOUD.code -> resolveSoundCloudTrack(
+                    track = track.copy(id = pinned.videoId, source = "soundcloud"),
+                    lowQuality = lowQuality,
+                    refresh = refresh,
+                )
+                else -> ResolvedTrack(
+                    match = pinned,
+                    stream = stream(pinned.videoId, lowQuality, bypassCache = refresh),
+                )
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (settings.altSourceMode != AltSourceMode.OFF && settings.altSoundCloudEnabled) {
-                soundCloud.resolve(track, matcher)?.let { return it }
+        }
+
+        // 2. Direct SoundCloud catalog track: resolve natively from SoundCloud first
+        if (SoundCloudParser.isTrackId(track.id)) {
+            return resolveSoundCloudTrack(track, lowQuality, refresh)
+        }
+
+        // 3. Direct YouTube / YouTube Music track carrying an explicit 11-char videoId
+        if (track.videoId.isNotEmpty()) {
+            return try {
+                val m = YouTubeMatch(
+                    videoId = track.videoId,
+                    title = track.name,
+                    channel = track.artistLine,
+                    durationSec = track.durationMs / 1000,
+                    score = 100.0,
+                    manual = false,
+                    thumbnailUrl = track.album.images.firstOrNull()?.url
+                        ?: "https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg",
+                    sourceId = if (track.isRegularYouTube) MusicSourceId.YOUTUBE.code else MusicSourceId.YTMUSIC.code,
+                )
+                ResolvedTrack(m, stream(track.videoId, lowQuality, bypassCache = refresh))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (primaryErr: Exception) {
+                // Direct videoId failed (e.g. age-gated/geo-blocked Topic track or HTTP 403).
+                // Automatically try an alternative upload on YouTube (skipping broken videoId)
+                // and other enabled fallback sources (Local / SoundCloud) before failing.
+                if (primaryErr !is RateLimitException) {
+                    runCatching { resolveBySearch(track, lowQuality, skipId = track.videoId) }
+                        .onSuccess { return it }
+                }
+                val enabled = settings.enabledSources
+                if (MusicSourceId.LOCAL in enabled) {
+                    val localBest = runCatching {
+                        sourceRegistry?.get(MusicSourceId.LOCAL)
+                            ?.findVariants(track, limit = 1)
+                            ?.firstOrNull { it.score >= 85.0 }
+                    }.getOrNull()
+                    if (localBest != null) {
+                        return ResolvedTrack(
+                            match = YouTubeMatch(
+                                videoId = localBest.mediaId,
+                                title = localBest.title,
+                                channel = localBest.subtitle,
+                                durationSec = localBest.durationSec,
+                                score = localBest.score,
+                                manual = false,
+                                thumbnailUrl = localBest.thumbnailUrl,
+                                sourceId = MusicSourceId.LOCAL.code,
+                            ),
+                            stream = AudioStreamInfo(
+                                url = localBest.mediaId,
+                                mimeType = "audio/*",
+                                codec = "local",
+                                source = "local",
+                                fetchedAtMs = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                }
+                if (settings.altSoundCloudEnabled || MusicSourceId.SOUNDCLOUD in enabled) {
+                    runCatching {
+                        soundCloud.resolveFallbackForTrack(
+                            track = track,
+                            matcher = matcher,
+                            allowPreviews = settings.soundCloudAllowPreviews,
+                        )
+                    }.getOrNull()?.let { return it }
+                }
+                throw primaryErr
             }
-            throw e
+        }
+
+        // 4. Priority-ordered cross-source resolution for metadata-only tracks (e.g. Spotify)
+        val priorityOrder = sourceRegistry?.orderedEnabledSources()
+            ?.map { it.id }
+            ?.filter { it.supportsStreamFallback }
+            ?: listOf(MusicSourceId.YTMUSIC, MusicSourceId.YOUTUBE, MusicSourceId.SOUNDCLOUD)
+
+        var triedYouTube = false
+        var lastError: Exception? = null
+        for (srcId in priorityOrder) {
+            try {
+                when (srcId) {
+                    MusicSourceId.LOCAL -> {
+                        val localBest = sourceRegistry?.get(MusicSourceId.LOCAL)
+                            ?.findVariants(track, limit = 1)
+                            ?.firstOrNull { it.score >= 85.0 }
+                        if (localBest != null) {
+                            return ResolvedTrack(
+                                match = YouTubeMatch(
+                                    videoId = localBest.mediaId,
+                                    title = localBest.title,
+                                    channel = localBest.subtitle,
+                                    durationSec = localBest.durationSec,
+                                    score = localBest.score,
+                                    manual = false,
+                                    thumbnailUrl = localBest.thumbnailUrl,
+                                    sourceId = MusicSourceId.LOCAL.code,
+                                ),
+                                stream = AudioStreamInfo(
+                                    url = localBest.mediaId,
+                                    mimeType = "audio/*",
+                                    codec = "local",
+                                    source = "local",
+                                    fetchedAtMs = System.currentTimeMillis(),
+                                ),
+                            )
+                        }
+                    }
+                    MusicSourceId.SOUNDCLOUD -> {
+                        if (settings.altSoundCloudEnabled || MusicSourceId.SOUNDCLOUD in settings.enabledSources) {
+                            soundCloud.resolveFallbackForTrack(
+                                track = track,
+                                matcher = matcher,
+                                allowPreviews = settings.soundCloudAllowPreviews,
+                            )?.let { return it }
+                        }
+                    }
+                    MusicSourceId.YTMUSIC, MusicSourceId.YOUTUBE -> {
+                        if (!triedYouTube) {
+                            triedYouTube = true
+                            val cached = cachedMatch(track.id)
+                            return if (refresh && cached != null && cached.sourceId != MusicSourceId.SOUNDCLOUD.code && cached.sourceId != MusicSourceId.LOCAL.code) {
+                                ResolvedTrack(cached, stream(cached.videoId, lowQuality, bypassCache = true))
+                            } else {
+                                resolve(track, lowQuality)
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+
+        // Last-resort SoundCloud fallback if enabled even when SoundCloud standalone catalog is toggled off
+        if (settings.altSoundCloudEnabled && MusicSourceId.SOUNDCLOUD !in priorityOrder) {
+            soundCloud.resolveFallbackForTrack(
+                track = track,
+                matcher = matcher,
+                allowPreviews = settings.soundCloudAllowPreviews,
+            )?.let { return it }
+        }
+        throw lastError ?: NoMatchError("No playable stream found for '${track.name}'")
+    }
+
+    private suspend fun resolveSoundCloudTrack(
+        track: Track,
+        lowQuality: Boolean,
+        refresh: Boolean,
+    ): ResolvedTrack {
+        val settings = settingsRepo.settings.value
+        val cacheKey = "${track.id}|sc|${if (settings.soundCloudAllowPreviews) "p" else "f"}"
+        val now = System.currentTimeMillis()
+        if (!refresh) {
+            synchronized(lock) {
+                val cachedStream = streams[cacheKey]
+                if (cachedStream != null && cachedStream.expiresAtMs > now) {
+                    val m = YouTubeMatch(
+                        videoId = track.id,
+                        title = track.name,
+                        channel = track.artistLine,
+                        durationSec = track.durationMs / 1000,
+                        score = 100.0,
+                        manual = false,
+                        thumbnailUrl = track.album.images.firstOrNull()?.url.orEmpty(),
+                    )
+                    return ResolvedTrack(m, cachedStream)
+                }
+            }
+        }
+
+        when (val result = soundCloud.resolveDirectStream(track, allowPreviews = settings.soundCloudAllowPreviews)) {
+            is SoundCloudStreamResult.Playable -> {
+                synchronized(lock) {
+                    if (streams.size > 256) streams.clear()
+                    streams[cacheKey] = result.resolved.stream
+                }
+                return result.resolved
+            }
+            is SoundCloudStreamResult.Unavailable -> {
+                if (settings.soundCloudUnavailableMode == SoundCloudUnavailableMode.FALLBACK_YOUTUBE) {
+                    runCatching { resolveBySearch(track, lowQuality, skipId = "") }
+                        .onSuccess { return it }
+                }
+                throw TrackUnavailableException(result.reason, result.message)
+            }
         }
     }
 
     suspend fun resolve(track: Track, lowQuality: Boolean): ResolvedTrack {
+        if (SoundCloudParser.isTrackId(track.id)) {
+            return resolveSoundCloudTrack(track, lowQuality, refresh = false)
+        }
         // Tracks from YouTube Music carry an explicit videoId
         if (track.videoId.isNotEmpty()) {
             val match = YouTubeMatch(
@@ -177,21 +420,36 @@ class MatchService(
                 if (found.best.video.videoId != skipId) add(found.best)
                 for (alt in found.alternatives) {
                     if (size >= 4) break
-                    if (alt.score < 40.0) break
+                    if (alt.score < 35.0) break
                     if (alt.video.videoId != skipId) add(alt)
                 }
             }
         } else if (settings.altSourceMode != AltSourceMode.OFF) {
             val searchText = "${track.artists.firstOrNull()?.name.orEmpty()} ${track.name}".trim()
             val altItems = altSource.search(searchText, settings.altSourceMode, settings.altSourceCustomUrl, 15)
-            matcher.rank(query, altItems).filter { it.video.videoId != skipId && it.score >= 40.0 }.take(4)
+            matcher.rank(query, altItems).filter { it.video.videoId != skipId && it.score >= 35.0 }.take(4)
         } else {
             emptyList()
         }
-        if (ordered.isEmpty()) throw NoMatchError("No YouTube match for '${track.name}'")
+        val finalOrdered = if (ordered.isNotEmpty()) {
+            ordered
+        } else if (System.currentTimeMillis() >= youtubeLimitedUntilMs) {
+            // Relaxed fallback query for transliterated / Cyrillic / album-reupload titles
+            val relaxed = runCatching { matcher.find(query, maxSearchResults = 15, minimumScore = 25.0) }.getOrNull()
+            if (relaxed != null) {
+                (listOf(relaxed.best) + relaxed.alternatives)
+                    .filter { it.video.videoId != skipId && it.score >= 25.0 }
+                    .take(3)
+            } else {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        if (finalOrdered.isEmpty()) throw NoMatchError("No YouTube match for '${track.name}'")
 
         var lastErr: Exception? = null
-        for ((idx, candidate) in ordered.withIndex()) {
+        for ((idx, candidate) in finalOrdered.withIndex()) {
             try {
                 val s = stream(candidate.video.videoId, lowQuality, bypassCache = false)
                 val match = toMatch(candidate)
@@ -318,6 +576,36 @@ class MatchService(
             source = "youtube",
             fetchedAtMs = started,
         )
+    }
+
+    suspend fun variantCandidates(
+        track: Track,
+        manualQuery: String = "",
+        filterSource: MusicSourceId? = null,
+        includeAllPickable: Boolean = true,
+    ): List<PlaybackVariant> {
+        val reg = sourceRegistry
+        if (reg != null) {
+            return reg.searchVariants(
+                track = track,
+                manualQuery = manualQuery,
+                filterSource = filterSource,
+                perSourceLimit = 10,
+                includeAllPickable = includeAllPickable,
+            )
+        }
+        val fallbackList = if (manualQuery.isBlank()) candidates(track) else searchCandidates(track, manualQuery)
+        return fallbackList.map { m ->
+            PlaybackVariant(
+                sourceId = m.sourceId,
+                mediaId = m.videoId,
+                title = m.title,
+                subtitle = m.channel,
+                durationSec = m.durationSec,
+                score = m.score,
+                thumbnailUrl = m.thumbnailUrl,
+            )
+        }
     }
 
     suspend fun candidates(track: Track): List<YouTubeMatch> {

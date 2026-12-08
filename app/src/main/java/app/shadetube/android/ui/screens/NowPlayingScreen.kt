@@ -120,6 +120,7 @@ import app.shadetube.android.offline.PodcastRepository
 import app.shadetube.android.offline.TranscriptCue
 import app.shadetube.android.playback.PlaybackUiState
 import app.shadetube.android.ui.components.ArtworkImage
+import app.shadetube.android.ui.components.PlaybackFailureBanner
 import app.shadetube.android.ui.theme.CoverGradientBackground
 import app.shadetube.android.ui.theme.rememberCoverPalette5
 
@@ -146,6 +147,10 @@ fun NowPlayingScreen(
     onRemoveQueue: (Int) -> Unit,
     onOpenAudioStudio: () -> Unit,
     onOpenOutputPicker: () -> Unit,
+    onRetryTrack: (Track) -> Unit = {},
+    onPickSourceForTrack: (Track) -> Unit = { onWrongMatch() },
+    onDismissFailure: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
     onEnterPip: () -> Unit = {},
     isInPipMode: Boolean = false,
 ) {
@@ -362,6 +367,16 @@ fun NowPlayingScreen(
                     }
                 }
 
+                state.activeFailure?.let { failure ->
+                    PlaybackFailureBanner(
+                        failure = failure,
+                        onChooseSource = { onPickSourceForTrack(failure.track) },
+                        onRetry = { onRetryTrack(failure.track) },
+                        onOpenDiagnostics = onOpenDiagnostics,
+                        onDismiss = onDismissFailure,
+                    )
+                }
+
                 if (isLandscape) {
                     // Two-pane landscape layout
                     Row(
@@ -469,6 +484,7 @@ fun NowPlayingScreen(
                                     onToggleAutoplay = { enabled -> scope.launch { container.settings.setAutoplayEnabled(enabled) } },
                                     onJumpQueue = onJumpQueue,
                                     onRemoveQueue = onRemoveQueue,
+                                    onPickSource = onPickSourceForTrack,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -626,6 +642,7 @@ fun NowPlayingScreen(
                                 onToggleAutoplay = { enabled -> scope.launch { container.settings.setAutoplayEnabled(enabled) } },
                                 onJumpQueue = onJumpQueue,
                                 onRemoveQueue = onRemoveQueue,
+                                onPickSource = onPickSourceForTrack,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -1340,6 +1357,7 @@ private fun QueuePane(
     onToggleAutoplay: (Boolean) -> Unit,
     onJumpQueue: (Int) -> Unit,
     onRemoveQueue: (Int) -> Unit,
+    onPickSource: (Track) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (state.queue.isEmpty()) {
@@ -1386,6 +1404,7 @@ private fun QueuePane(
         }
         itemsIndexed(state.queue, key = { idx, t -> "${idx}_${t.id}" }) { idx, track ->
             val current = idx == state.currentIndex
+            val failed = track.id in state.failedTracks
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1403,7 +1422,11 @@ private fun QueuePane(
                     Text(
                         text = track.name,
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        color = when {
+                            failed -> MaterialTheme.colorScheme.error
+                            current -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1412,6 +1435,14 @@ private fun QueuePane(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
+                    )
+                }
+                IconButton(onClick = { onPickSource(track) }) {
+                    Icon(
+                        imageVector = Icons.Rounded.SwapHoriz,
+                        contentDescription = stringResource(R.string.track_pick_source_cd),
+                        tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
                 if (!current) {
@@ -1428,11 +1459,18 @@ private fun buildQualityBadge(state: PlaybackUiState, outputName: String, cached
     val parts = mutableListOf<String>()
     val live = state.liveFormat
     val stream = state.streamInfo
+    when {
+        stream?.source == "soundcloud_preview" -> parts.add("SoundCloud 30s")
+        stream?.source == "soundcloud" || state.currentTrack?.isSoundCloud == true -> parts.add("SoundCloud")
+        stream?.source == "local" || state.currentTrack?.isLocal == true -> parts.add("Local")
+        state.currentMatch?.sourceId == "youtube" || state.currentTrack?.isRegularYouTube == true -> parts.add("YouTube")
+        state.currentMatch?.sourceId == "ytmusic" -> parts.add("YT Music")
+    }
     val codec = when {
         live.codec.isNotEmpty() -> live.codec
         stream != null && stream.codec.contains("opus", ignoreCase = true) -> "OPUS"
         stream != null && stream.codec.contains("mp4a", ignoreCase = true) -> "AAC"
-        stream != null -> stream.codec.uppercase()
+        stream != null -> stream.codec.uppercase(java.util.Locale.ROOT)
         else -> ""
     }
     val kbps = stream?.bitrateKbps?.takeIf { it > 0 } ?: live.bitrateKbps

@@ -310,6 +310,8 @@ class LocalLibraryScanner(
                 durationMs = entity.durationMs,
                 trackNumber = entity.trackNumber,
                 playable = true,
+                source = "local",
+                genre = entity.genre,
             )
         }
     }

@@ -170,7 +170,7 @@ class RadioAndStationsRepository(
                 sr?.tracks.orEmpty().take(8).forEach { t ->
                     if (seen.add(t.id)) familiarPool.add(t)
                 }
-                // Discovery pool: query ListenBrainz / broader related queries
+                // Discovery pool: broader related queries + SoundCloud underground mixes when light
                 val queryDisc = when (seed.kind) {
                     "tag", "mood" -> "${seed.label} underground ${station.yearFrom}"
                     else -> "${seed.label} similar artists"
@@ -178,6 +178,11 @@ class RadioAndStationsRepository(
                 val (_, srDisc) = runCatching { catalog.search(queryDisc) }.getOrNull() ?: (null to null)
                 srDisc?.tracks.orEmpty().take(8).forEach { t ->
                     if (seen.add(t.id)) discoveryPool.add(t)
+                }
+                if (catalog.isSoundCloudEnabled() && discoveryPool.size < targetCount / 2) {
+                    runCatching { catalog.soundCloud.searchTracks(seed.label, limit = 6) }.getOrDefault(emptyList()).forEach { t ->
+                        if (seen.add(t.id)) discoveryPool.add(t)
+                    }
                 }
             }
 

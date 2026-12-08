@@ -67,6 +67,7 @@ import app.shadetube.android.R
 import app.shadetube.android.model.Track
 import app.shadetube.android.smart.AiFilterMode
 import app.shadetube.android.smart.CustomRadioStation
+import app.shadetube.android.smart.DjSourceMode
 import app.shadetube.android.smart.PlaylistImportExport
 import app.shadetube.android.smart.RadioAndStationsRepository
 import app.shadetube.android.smart.RadioSeed
@@ -113,8 +114,11 @@ fun RadioAndSmartScreen(
     val snoozed by container.contentFilters.observeSnoozed(accountId).collectAsState(initial = emptyList())
     val ruleLists by container.contentFilters.observeRuleLists(accountId).collectAsState(initial = emptyList())
     val playbackState by container.playbackController.uiState.collectAsState()
+    val appSettings by container.settings.settings.collectAsState()
 
     var tab by rememberSaveable { mutableStateOf(RadioTab.INTERNET_RADIO) }
+    var djPrompt by rememberSaveable { mutableStateOf("") }
+    var djSourceMode by rememberSaveable { mutableStateOf(DjSourceMode.ALL_ENABLED) }
     var radioQuery by rememberSaveable { mutableStateOf("") }
     var stations by remember { mutableStateOf<List<RadioStation>>(emptyList()) }
     var loadingStations by remember { mutableStateOf(false) }
@@ -221,6 +225,69 @@ fun RadioAndSmartScreen(
                     }
                 }
                 RadioTab.RADIO_BUILDER -> {
+                    // AI DJ card (integrating user taste, time of day, harmonic flow, and SoundCloud)
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = stringResource(R.string.ai_dj_title).uppercase(java.util.Locale.ROOT),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = stringResource(R.string.ai_dj_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                OutlinedTextField(
+                                    value = djPrompt,
+                                    onValueChange = { djPrompt = it },
+                                    placeholder = { Text(stringResource(R.string.ai_dj_prompt_hint)) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (appSettings.soundCloudEnabled) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        FilterChip(
+                                            selected = djSourceMode == DjSourceMode.ALL_ENABLED,
+                                            onClick = { djSourceMode = DjSourceMode.ALL_ENABLED },
+                                            label = { Text(stringResource(R.string.ai_dj_include_sc)) },
+                                        )
+                                        FilterChip(
+                                            selected = djSourceMode == DjSourceMode.SOUNDCLOUD_ONLY,
+                                            onClick = { djSourceMode = DjSourceMode.SOUNDCLOUD_ONLY },
+                                            label = { Text(stringResource(R.string.ai_dj_only_sc)) },
+                                        )
+                                        FilterChip(
+                                            selected = djSourceMode == DjSourceMode.PRIMARY_ONLY,
+                                            onClick = { djSourceMode = DjSourceMode.PRIMARY_ONLY },
+                                            label = { Text(stringResource(R.string.source_spotify) + " / " + stringResource(R.string.source_ytmusic)) },
+                                        )
+                                    }
+                                }
+                                Button(
+                                    enabled = !playbackState.isLoadingRadio,
+                                    onClick = {
+                                        container.playbackController.startAiDj(
+                                            vibePrompt = djPrompt,
+                                            sourceMode = djSourceMode,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    if (playbackState.isLoadingRadio) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                                    Text(stringResource(R.string.ai_dj_start))
+                                }
+                            }
+                        }
+                    }
                     item {
                         Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -251,7 +318,8 @@ fun RadioAndSmartScreen(
                                         )
                                         container.radioRepo.saveCustomStation(st)
                                         scope.launch {
-                                            val tracks = container.radioRepo.generateStationTracks(st)
+                                            val raw = container.radioRepo.generateStationTracks(st)
+                                            val tracks = container.contentFilters.filterTracksForRecommendations(accountId, raw)
                                             if (tracks.isNotEmpty()) onPlayTracks(tracks, 0)
                                         }
                                         stationName = ""; seeds = emptyList()
@@ -267,7 +335,8 @@ fun RadioAndSmartScreen(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth().clickable {
                                 scope.launch {
-                                    val tracks = container.radioRepo.generateStationTracks(st)
+                                    val raw = container.radioRepo.generateStationTracks(st)
+                                    val tracks = container.contentFilters.filterTracksForRecommendations(accountId, raw)
                                     if (tracks.isNotEmpty()) onPlayTracks(tracks, 0)
                                 }
                             },

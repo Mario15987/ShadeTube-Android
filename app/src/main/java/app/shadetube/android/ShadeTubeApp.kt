@@ -24,10 +24,17 @@ import app.shadetube.android.offline.LocalLibraryScanner
 import app.shadetube.android.offline.OfflineSyncManager
 import app.shadetube.android.offline.PodcastRepository
 import app.shadetube.android.recognize.ShazamRecognizer
+import app.shadetube.android.smart.AiDjEngine
 import app.shadetube.android.smart.ContentFilterManager
 import app.shadetube.android.smart.QueueManager
 import app.shadetube.android.smart.RadioAndStationsRepository
 import app.shadetube.android.smart.RadioEngine
+import app.shadetube.android.sources.LocalFilesMusicSource
+import app.shadetube.android.sources.MusicSourceRegistry
+import app.shadetube.android.sources.RegularYouTubeSource
+import app.shadetube.android.sources.SoundCloudMusicSource
+import app.shadetube.android.sources.SpotifyMusicSource
+import app.shadetube.android.sources.YtMusicSource
 import app.shadetube.android.social.CastEngine
 import app.shadetube.android.social.ListenTogetherManager
 import app.shadetube.android.social.ScrobbleAndDiscordManager
@@ -47,6 +54,7 @@ import app.shadetube.android.video.VideoModeEngine
 import app.shadetube.android.youtube.InnerTubeClient
 import app.shadetube.android.youtube.MatchService
 import app.shadetube.android.youtube.SponsorBlockClient
+import app.shadetube.android.youtube.YouTubeWebClient
 import app.shadetube.android.ytmusic.YtMusicClient
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -79,10 +87,27 @@ class AppContainer(context: Context) {
     val spotifySession = SpotifySession(spotifyAuth, spotifyApi, secureStore, database.accountDao())
 
     val innerTube = InnerTubeClient(http)
-    val matchService = MatchService(context, http, innerTube, settings)
+    val matchService = MatchService(context, http, innerTube, settings, secureStore)
     val ytMusic = YtMusicClient(innerTube)
+    val youtubeWeb = YouTubeWebClient(innerTube)
     val musicBrainz = MusicBrainzClient(http)
-    val catalog = CatalogRepository(settings, spotifySession, ytMusic, innerTube, musicBrainz)
+    val sourceRegistry = MusicSourceRegistry(settings).apply {
+        register(SpotifyMusicSource(spotifySession))
+        register(YtMusicSource(ytMusic, matchService.matcher))
+        register(RegularYouTubeSource(youtubeWeb, innerTube, matchService.matcher))
+        register(SoundCloudMusicSource(matchService.soundCloud, matchService.matcher))
+        register(LocalFilesMusicSource(database.localTrackDao()))
+    }
+    val catalog = CatalogRepository(
+        settingsRepository = settings,
+        spotifySession = spotifySession,
+        ytMusic = ytMusic,
+        innerTube = innerTube,
+        youtubeWeb = youtubeWeb,
+        musicBrainz = musicBrainz,
+        soundCloud = matchService.soundCloud,
+        registry = sourceRegistry,
+    )
 
     val lyrics = LyricsRepository(context, http)
     val videoMode = VideoModeEngine(innerTube)
@@ -118,6 +143,7 @@ class AppContainer(context: Context) {
     val contentFilters = ContentFilterManager(context, http, database.filterDao(), database.ruleListDao())
     val radioEngine = RadioEngine(catalog, spotifySession, contentFilters)
     val statsRepo = ListeningStatsRepository(context, http, database.listeningPlayDao())
+    val aiDj = AiDjEngine(catalog, radioEngine, statsRepo, contentFilters)
     val scrobbler = ScrobbleAndDiscordManager(http, secureStore)
     val listenTogether = ListenTogetherManager(http)
     val castEngine = CastEngine(http)
@@ -144,6 +170,7 @@ class AppContainer(context: Context) {
         contentFilters = contentFilters,
         queueManager = queueManager,
         radioEngine = radioEngine,
+        aiDj = aiDj,
         spotifySession = spotifySession,
     )
     val webRemote = WebRemoteServer(context, playbackController)
@@ -155,6 +182,7 @@ class AppContainer(context: Context) {
     val updater = AppUpdater(context, http, settings)
 
     init {
+        matchService.bindSourceRegistry(sourceRegistry)
         lyrics.spotifyTokenProvider = { spotifySession.api.currentAccessToken().takeIf { it.isNotEmpty() } }
         lyrics.localFilePathProvider = { trackId -> downloadManager.getCompletedFile(trackId) }
         runCatching {

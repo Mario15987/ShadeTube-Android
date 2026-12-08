@@ -18,6 +18,7 @@ import app.shadetube.android.audio.LoudnessCalculator
 import app.shadetube.android.audio.PeqProfile
 import app.shadetube.android.catalog.CatalogRepository
 import app.shadetube.android.core.SettingsRepository
+import app.shadetube.android.core.SoundCloudUnavailableMode
 import app.shadetube.android.db.LocalTrackEntity
 import app.shadetube.android.db.PodcastEpisodeEntity
 import app.shadetube.android.model.CardItem
@@ -26,7 +27,9 @@ import app.shadetube.android.model.Track
 import app.shadetube.android.model.bestUrl
 import app.shadetube.android.offline.LocalLibraryScanner
 import app.shadetube.android.offline.PodcastRepository
+import app.shadetube.android.smart.AiDjEngine
 import app.shadetube.android.smart.ContentFilterManager
+import app.shadetube.android.smart.DjSourceMode
 import app.shadetube.android.smart.PlaybackRadioSeed
 import app.shadetube.android.smart.PlaybackRadioSeedKind
 import app.shadetube.android.smart.QueueManager
@@ -78,6 +81,8 @@ data class PlaybackUiState(
     val isCached: Boolean = false,
     val sponsorBlockNotice: String? = null,
     val errorMessage: String? = null,
+    val activeFailure: PlaybackFailureInfo? = null,
+    val failedTracks: Map<String, PlaybackFailureInfo> = emptyMap(),
     val activeRadioLabel: String? = null,
     val isLoadingRadio: Boolean = false,
     val radioNotice: String? = null,
@@ -103,6 +108,7 @@ class PlaybackController(
     private val contentFilters: ContentFilterManager,
     private val queueManager: QueueManager,
     private val radioEngine: RadioEngine,
+    private val aiDj: AiDjEngine,
     private val spotifySession: SpotifySession,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -114,6 +120,10 @@ class PlaybackController(
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
 
     val previewState: StateFlow<PreviewUiState> = previewPlayer.state
+    val diagnosticLog = PlaybackDiagnosticLog(context)
+
+    private val circuitBreaker = PlaybackCircuitBreaker()
+    private var failureSeq: Long = 0L
 
     private var controller: MediaController? = null
     private var tickerJob: Job? = null
@@ -122,9 +132,13 @@ class PlaybackController(
     private var previewResolveJob: Job? = null
     private var radioJob: Job? = null
     private var autoplayJob: Job? = null
+    private var autoSkipJob: Job? = null
     private var queueGeneration: Long = 0L
     private var autoplayInFlight: Boolean = false
     private val autoplayTriedSeeds = LinkedHashSet<String>()
+    private var pendingExplicitTrackId: String? = null
+    private var previousActiveTrack: Track? = null
+    private var lastObservedPositionMs: Long = 0L
     private val sponsorTracker = SponsorBlockTracker()
     private var sponsorLoadedVideoId: String = ""
     private var lastPodcastSaveAtMs: Long = 0L
@@ -332,14 +346,34 @@ class PlaybackController(
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val endedTrack = previousActiveTrack
+                val endedPlayedMs = trackedPlayMs
+                val endedLastPosMs = lastObservedPositionMs
                 persistPodcastProgressNow()
                 flushTrackedStreamStats()
                 sponsorTracker.clear()
                 sponsorLoadedVideoId = ""
+                lastObservedPositionMs = 0L
                 syncFromController(mc)
+                previousActiveTrack = _uiState.value.currentTrack
                 syncPodcastSpeechDsp()
                 prefetchNextTrack(mc)
                 saveSession()
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                    endedTrack != null &&
+                    endedTrack.id != mediaItem?.mediaId &&
+                    circuitBreaker.isSilentInstantEnd(
+                        expectedDurationMs = endedTrack.durationMs.toLong(),
+                        actuallyPlayedAudioMs = endedPlayedMs,
+                        lastObservedPositionMs = endedLastPosMs,
+                    )
+                ) {
+                    handleSilentInstantEnd(mc, endedTrack, endedPlayedMs, endedLastPosMs)
+                    if (!mc.playWhenReady) {
+                        ShadeTubeWidgetProvider.requestUpdate(context, _uiState.value)
+                        return
+                    }
+                }
                 onActiveTrackChanged(mc)
                 ShadeTubeWidgetProvider.requestUpdate(context, _uiState.value)
             }
@@ -356,8 +390,109 @@ class PlaybackController(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                _uiState.update {
-                    it.copy(errorMessage = error.cause?.message ?: error.message ?: "Playback error")
+                cancelPendingAutoSkip()
+                val cur = _uiState.value.currentTrack
+                if (cur != null && serviceBridge.retryingTrackId.value == cur.id) {
+                    // ShadeTubePlaybackService is performing its single stream-refresh retry;
+                    // do not race to auto-skip while retry is in flight.
+                    return
+                }
+
+                val signal = cur?.id?.let { serviceBridge.consumeFailureFor(it) }
+                val effectiveCode = error.errorCode.takeIf { it != 0 } ?: (signal?.errorCode ?: 0)
+                val (kind, detail) = PlaybackFailureClassifier.classify(
+                    throwable = error,
+                    errorCode = effectiveCode,
+                    signal = signal,
+                )
+                val match = _uiState.value.currentMatch ?: cur?.let { matchService.cachedMatch(it.id) }
+                val sourceLabel = cur?.let {
+                    PlaybackFailureClassifier.sourceDisplayName(
+                        track = it,
+                        sourceCode = signal?.sourceLabel?.ifBlank { null } ?: match?.sourceId,
+                    )
+                } ?: "Audio Source"
+                val mediaId = signal?.mediaId?.ifBlank { null } ?: match?.videoId ?: cur?.videoId.orEmpty()
+                val scMode = settingsRepo.settings.value.soundCloudUnavailableMode
+                val stopOnError = cur?.isSoundCloud == true && scMode == SoundCloudUnavailableMode.STOP_WITH_ERROR
+
+                val decision = circuitBreaker.recordError(
+                    trackId = cur?.id.orEmpty(),
+                    kind = kind,
+                    hasNextTrack = mc.hasNextMediaItem(),
+                    stopOnErrorSetting = stopOnError,
+                )
+
+                val actionTag = when (decision) {
+                    is CircuitBreakerDecision.AutoSkip -> "AUTO_SKIP(${decision.delayMs}ms)"
+                    is CircuitBreakerDecision.StopAndNotify -> if (decision.tripped) "CIRCUIT_BREAKER_HALT" else "STOP_WITH_ERROR"
+                }
+                if (cur != null) {
+                    diagnosticLog.record(
+                        track = cur,
+                        sourceLabel = sourceLabel,
+                        mediaId = mediaId,
+                        kind = kind,
+                        errorCode = effectiveCode,
+                        detail = detail,
+                        actionTaken = actionTag,
+                        consecutiveCount = when (decision) {
+                            is CircuitBreakerDecision.AutoSkip -> decision.consecutiveCount
+                            is CircuitBreakerDecision.StopAndNotify -> decision.consecutiveCount
+                        },
+                        throwable = error,
+                    )
+                }
+
+                val failureInfo = cur?.let {
+                    PlaybackFailureInfo(
+                        id = ++failureSeq,
+                        track = it,
+                        kind = kind,
+                        sourceLabel = sourceLabel,
+                        technicalDetail = detail,
+                        mediaId = mediaId,
+                        errorCode = effectiveCode,
+                        consecutiveFailures = when (decision) {
+                            is CircuitBreakerDecision.AutoSkip -> decision.consecutiveCount
+                            is CircuitBreakerDecision.StopAndNotify -> decision.consecutiveCount
+                        },
+                        autoSkippedToNext = decision is CircuitBreakerDecision.AutoSkip,
+                        circuitBreakerTripped = decision is CircuitBreakerDecision.StopAndNotify && decision.tripped,
+                    )
+                }
+
+                when (decision) {
+                    is CircuitBreakerDecision.AutoSkip -> {
+                        val failedTrackId = cur?.id
+                        _uiState.update { s ->
+                            s.copy(
+                                isBuffering = false,
+                                activeFailure = failureInfo,
+                                failedTracks = if (cur != null && failureInfo != null) s.failedTracks + (cur.id to failureInfo) else s.failedTracks,
+                            )
+                        }
+                        autoSkipJob = scope.launch {
+                            delay(decision.delayMs)
+                            if (mc.currentMediaItem?.mediaId == failedTrackId && mc.hasNextMediaItem()) {
+                                mc.seekToNextMediaItem()
+                                mc.prepare()
+                                mc.play()
+                            }
+                        }
+                    }
+                    is CircuitBreakerDecision.StopAndNotify -> {
+                        runCatching { mc.pause() }
+                        _uiState.update { s ->
+                            s.copy(
+                                isPlaying = false,
+                                isBuffering = false,
+                                activeFailure = failureInfo,
+                                failedTracks = if (cur != null && failureInfo != null) s.failedTracks + (cur.id to failureInfo) else s.failedTracks,
+                                errorMessage = if (failureInfo == null) detail else null,
+                            )
+                        }
+                    }
                 }
             }
         })
@@ -389,7 +524,6 @@ class PlaybackController(
                 streamInfo = meta?.stream,
                 currentMatch = meta?.match ?: cachedMatch,
                 isCached = currentTrack != null && audioCache.isTrackCached(currentTrack.id),
-                errorMessage = null,
             )
         }
         updateLoudnessGain(settingsRepo.settings.value.loudnessMode)
@@ -407,6 +541,7 @@ class PlaybackController(
                 val mc = controller
                 if (mc != null) {
                     val pos = mc.currentPosition.coerceAtLeast(0L)
+                    lastObservedPositionMs = maxOf(lastObservedPositionMs, pos)
                     val dur = mc.duration.takeIf { it > 0 } ?: (_uiState.value.currentTrack?.durationMs?.toLong() ?: 0L)
                     _uiState.update { it.copy(positionMs = pos, durationMs = dur) }
                     if (settingsRepo.settings.value.sponsorBlockEnabled && mc.isPlaying) {
@@ -438,7 +573,7 @@ class PlaybackController(
 
     private fun loadSponsorBlock(videoId: String, durationMs: Long) {
         val s = settingsRepo.settings.value
-        if (!s.sponsorBlockEnabled || videoId.isEmpty()) return
+        if (!s.sponsorBlockEnabled || videoId.isEmpty() || videoId.startsWith("sc:") || videoId.startsWith("local:")) return
         val cats = s.sponsorBlockCategories.toList()
         if (cats.isEmpty()) return
         sponsorLoadedVideoId = videoId
@@ -581,19 +716,134 @@ class PlaybackController(
         if (!applyingRemoteSync) {
             listenTogether.broadcastPlaybackState(cur, 0L, mc.isPlaying, _uiState.value.playbackSpeed)
         }
-        // Check blacklist / snooze / skip-explicit / AI-hide
+        // Check blacklist / snooze / skip-explicit / AI-hide with circuit-breaker protection
         val accId = spotifySession.activeAccountId.value
+        val wasExplicitSelection = pendingExplicitTrackId == cur.id
+        if (wasExplicitSelection) pendingExplicitTrackId = null
         scope.launch {
-            if (mc.mediaItemCount > 1 && contentFilters.shouldSkipTrack(accId, cur)) {
-                if (mc.hasNextMediaItem()) {
-                    mc.seekToNextMediaItem()
-                    mc.play()
+            val skipReason = contentFilters.skipReasonForTrack(accId, cur)
+            if (skipReason != null) {
+                val decision = circuitBreaker.recordFilterSkip(
+                    hasNextTrack = mc.hasNextMediaItem(),
+                    wasExplicitUserSelection = wasExplicitSelection,
+                )
+                val sourceLabel = PlaybackFailureClassifier.sourceDisplayName(cur, cur.source)
+                val detail = "Filtered ($skipReason)"
+                diagnosticLog.record(
+                    track = cur,
+                    sourceLabel = sourceLabel,
+                    mediaId = cur.videoId,
+                    kind = PlaybackFailureKind.CONTENT_FILTERED,
+                    errorCode = 0,
+                    detail = detail,
+                    actionTaken = if (decision is CircuitBreakerDecision.AutoSkip) "FILTER_SKIP" else "FILTER_STOP",
+                    consecutiveCount = when (decision) {
+                        is CircuitBreakerDecision.AutoSkip -> decision.consecutiveCount
+                        is CircuitBreakerDecision.StopAndNotify -> decision.consecutiveCount
+                    },
+                )
+                val failureInfo = PlaybackFailureInfo(
+                    id = ++failureSeq,
+                    track = cur,
+                    kind = PlaybackFailureKind.CONTENT_FILTERED,
+                    sourceLabel = sourceLabel,
+                    technicalDetail = detail,
+                    mediaId = cur.videoId,
+                    consecutiveFailures = when (decision) {
+                        is CircuitBreakerDecision.AutoSkip -> decision.consecutiveCount
+                        is CircuitBreakerDecision.StopAndNotify -> decision.consecutiveCount
+                    },
+                    autoSkippedToNext = decision is CircuitBreakerDecision.AutoSkip,
+                    circuitBreakerTripped = decision is CircuitBreakerDecision.StopAndNotify && decision.tripped,
+                    filterReason = skipReason,
+                )
+                when (decision) {
+                    is CircuitBreakerDecision.AutoSkip -> {
+                        _uiState.update { it.copy(activeFailure = failureInfo) }
+                        cancelPendingAutoSkip()
+                        val filteredId = cur.id
+                        autoSkipJob = scope.launch {
+                            delay(decision.delayMs)
+                            if (mc.currentMediaItem?.mediaId == filteredId && mc.hasNextMediaItem()) {
+                                mc.seekToNextMediaItem()
+                                mc.play()
+                            }
+                        }
+                    }
+                    is CircuitBreakerDecision.StopAndNotify -> {
+                        runCatching { mc.pause() }
+                        _uiState.update {
+                            it.copy(
+                                isPlaying = false,
+                                isBuffering = false,
+                                activeFailure = failureInfo,
+                            )
+                        }
+                    }
                 }
                 return@launch
             }
             // Proactive Autoplay refill when <= 1 track remains in queue
             checkAutoplayRefill(mc, playbackEnded = false)
         }
+    }
+
+    private fun handleSilentInstantEnd(
+        mc: MediaController,
+        endedTrack: Track,
+        playedMs: Long,
+        lastPosMs: Long,
+    ) {
+        val match = matchService.cachedMatch(endedTrack.id)
+        val sourceLabel = PlaybackFailureClassifier.sourceDisplayName(endedTrack, match?.sourceId ?: endedTrack.source)
+        val detail = "Stream ended silently after ${playedMs}ms (pos=${lastPosMs}ms / expected=${endedTrack.durationMs}ms)"
+        val decision = circuitBreaker.recordError(
+            trackId = endedTrack.id,
+            kind = PlaybackFailureKind.EMPTY_STREAM,
+            hasNextTrack = mc.hasNextMediaItem(),
+            stopOnErrorSetting = false,
+        )
+        val count = when (decision) {
+            is CircuitBreakerDecision.AutoSkip -> decision.consecutiveCount
+            is CircuitBreakerDecision.StopAndNotify -> decision.consecutiveCount
+        }
+        diagnosticLog.record(
+            track = endedTrack,
+            sourceLabel = sourceLabel,
+            mediaId = match?.videoId ?: endedTrack.videoId,
+            kind = PlaybackFailureKind.EMPTY_STREAM,
+            errorCode = 0,
+            detail = detail,
+            actionTaken = if (decision is CircuitBreakerDecision.StopAndNotify) "SILENT_END_HALT" else "SILENT_END_ALLOW_NEXT",
+            consecutiveCount = count,
+        )
+        val info = PlaybackFailureInfo(
+            id = ++failureSeq,
+            track = endedTrack,
+            kind = PlaybackFailureKind.EMPTY_STREAM,
+            sourceLabel = sourceLabel,
+            technicalDetail = detail,
+            mediaId = match?.videoId ?: endedTrack.videoId,
+            consecutiveFailures = count,
+            autoSkippedToNext = decision is CircuitBreakerDecision.AutoSkip,
+            circuitBreakerTripped = decision is CircuitBreakerDecision.StopAndNotify && decision.tripped,
+        )
+        if (decision is CircuitBreakerDecision.StopAndNotify) {
+            runCatching { mc.pause() }
+        }
+        _uiState.update { s ->
+            s.copy(
+                isPlaying = if (decision is CircuitBreakerDecision.StopAndNotify) false else s.isPlaying,
+                isBuffering = false,
+                activeFailure = info,
+                failedTracks = s.failedTracks + (endedTrack.id to info),
+            )
+        }
+    }
+
+    private fun cancelPendingAutoSkip() {
+        autoSkipJob?.cancel()
+        autoSkipJob = null
     }
 
     private fun bumpQueueGeneration(radioLabel: String? = null) {
@@ -708,6 +958,63 @@ class PlaybackController(
         )
     }
 
+    fun startAiDj(
+        vibePrompt: String = "",
+        sourceMode: DjSourceMode = DjSourceMode.ALL_ENABLED,
+    ) {
+        val mc = controller ?: return
+        radioJob?.cancel()
+        val accId = spotifySession.activeAccountId.value
+        val s = settingsRepo.settings.value
+        val curQueue = _uiState.value.queue
+        _uiState.update { it.copy(isLoadingRadio = true, errorMessage = null) }
+
+        radioJob = scope.launch {
+            try {
+                val res = aiDj.buildDjSet(
+                    accountId = accId,
+                    currentQueue = curQueue,
+                    vibePrompt = vibePrompt,
+                    sourceMode = sourceMode,
+                    soundCloudEnabled = s.soundCloudEnabled,
+                    privateSession = s.privateSession,
+                    limit = 30,
+                )
+                if (res.tracks.isEmpty()) {
+                    _uiState.update { it.copy(isLoadingRadio = false, radioNotice = "empty:${res.title}") }
+                    return@launch
+                }
+                cancelPendingAutoSkip()
+                circuitBreaker.reset()
+                stopPreview()
+                deviceMonitor.clearPendingReconnect()
+                bumpQueueGeneration(radioLabel = res.title)
+                trackRegistry.registerAll(res.tracks)
+                mc.shuffleModeEnabled = false
+                mc.setMediaItems(res.tracks.map(::toMediaItem), 0, 0L)
+                applyPlaybackSpeed(mc, s.playbackSpeed)
+                mc.prepare()
+                mc.play()
+                syncFromController(mc)
+                saveSession()
+                _uiState.update {
+                    it.copy(
+                        isLoadingRadio = false,
+                        activeRadioLabel = res.title,
+                        radioNotice = "started:${res.title}:${res.tracks.size}",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingRadio = false,
+                        errorMessage = e.message ?: "Failed to start AI DJ",
+                    )
+                }
+            }
+        }
+    }
+
     private fun launchRadio(seed: PlaybackRadioSeed) {
         val mc = controller ?: return
         radioJob?.cancel()
@@ -800,6 +1107,20 @@ class PlaybackController(
             trackedStartEpochSec = System.currentTimeMillis() / 1000L
         }
         trackedPlayMs += deltaMs
+        if (trackedPlayMs >= PlaybackCircuitBreaker.SUSTAINED_PLAYBACK_MS) {
+            circuitBreaker.recordSustainedPlaybackConfirmed()
+            val curState = _uiState.value
+            val clearBanner = curState.activeFailure?.track?.id == cur.id
+            val hadFailedFlag = cur.id in curState.failedTracks
+            if (clearBanner || hadFailedFlag) {
+                _uiState.update { s ->
+                    s.copy(
+                        activeFailure = if (s.activeFailure?.track?.id == cur.id) null else s.activeFailure,
+                        failedTracks = s.failedTracks - cur.id,
+                    )
+                }
+            }
+        }
         val dur = cur.durationMs.toLong()
         val qualified = trackedPlayMs >= 30_000L || (dur in 5_000L..60_000L && trackedPlayMs >= dur / 2L)
         if (qualified && !trackedScrobbled) {
@@ -875,21 +1196,92 @@ class PlaybackController(
     // --- Transport & Queue Controls ---
 
     fun playTracks(tracks: List<Track>, startIndex: Int = 0, shuffle: Boolean = false) {
-        val playable = tracks.filter { it.playable }
-        if (playable.isEmpty()) return
+        cancelPendingAutoSkip()
+        circuitBreaker.reset()
+        val allowScFallback = settingsRepo.settings.value.soundCloudUnavailableMode == SoundCloudUnavailableMode.FALLBACK_YOUTUBE
+        val requestedTrack = tracks.getOrNull(startIndex)
+        fun isTrackPlayable(t: Track): Boolean =
+            t.playable ||
+                matchService.cachedMatch(t.id)?.manual == true ||
+                (t.isSoundCloud && allowScFallback)
+
+        val playable = tracks.filter(::isTrackPlayable)
+        if (playable.isEmpty()) {
+            val failedTrack = requestedTrack ?: tracks.firstOrNull()
+            val info = failedTrack?.let { t ->
+                val srcLabel = PlaybackFailureClassifier.sourceDisplayName(t, t.source)
+                val detail = if (t.availabilityNote.isNotEmpty()) {
+                    "Unavailable (${t.availabilityNote})"
+                } else {
+                    "Unavailable on primary source"
+                }
+                diagnosticLog.record(
+                    track = t,
+                    sourceLabel = srcLabel,
+                    mediaId = t.videoId,
+                    kind = PlaybackFailureKind.STREAM_UNAVAILABLE,
+                    errorCode = 0,
+                    detail = detail,
+                    actionTaken = "CATALOG_UNAVAILABLE",
+                    consecutiveCount = 1,
+                )
+                PlaybackFailureInfo(
+                    id = ++failureSeq,
+                    track = t,
+                    kind = PlaybackFailureKind.STREAM_UNAVAILABLE,
+                    sourceLabel = srcLabel,
+                    technicalDetail = detail,
+                    mediaId = t.videoId,
+                )
+            }
+            _uiState.update { s ->
+                s.copy(
+                    activeFailure = info,
+                    failedTracks = if (failedTrack != null && info != null) s.failedTracks + (failedTrack.id to info) else s.failedTracks,
+                    errorMessage = if (info == null) "No playable tracks available" else null,
+                )
+            }
+            return
+        }
+        val mappedIdx = if (requestedTrack != null) {
+            val exact = playable.indexOfFirst { it.id == requestedTrack.id && it.uid == requestedTrack.uid }
+            if (exact >= 0) exact else startIndex.coerceIn(0, playable.lastIndex)
+        } else {
+            startIndex.coerceIn(0, playable.lastIndex)
+        }
         stopPreview()
         deviceMonitor.clearPendingReconnect()
         bumpQueueGeneration(radioLabel = null)
         trackRegistry.registerAll(playable)
         val mc = controller ?: return
-        val safeIdx = startIndex.coerceIn(0, playable.lastIndex)
+        val safeIdx = mappedIdx.coerceIn(0, playable.lastIndex)
+        pendingExplicitTrackId = playable[safeIdx].id
+        previousActiveTrack = playable[safeIdx]
         mc.shuffleModeEnabled = shuffle
         mc.setMediaItems(playable.map(::toMediaItem), safeIdx, 0L)
         applyPlaybackSpeed(mc, settingsRepo.settings.value.playbackSpeed)
         mc.prepare()
         mc.play()
         syncFromController(mc)
-        _uiState.update { it.copy(errorMessage = null, sponsorBlockNotice = null) }
+        val skippedFailure = if (requestedTrack != null && !isTrackPlayable(requestedTrack)) {
+            val srcLabel = PlaybackFailureClassifier.sourceDisplayName(requestedTrack, requestedTrack.source)
+            PlaybackFailureInfo(
+                id = ++failureSeq,
+                track = requestedTrack,
+                kind = PlaybackFailureKind.STREAM_UNAVAILABLE,
+                sourceLabel = srcLabel,
+                technicalDetail = requestedTrack.availabilityNote.ifBlank { "Unavailable on catalog source" },
+                mediaId = requestedTrack.videoId,
+                autoSkippedToNext = true,
+            )
+        } else null
+        _uiState.update {
+            it.copy(
+                activeFailure = skippedFailure,
+                errorMessage = null,
+                sponsorBlockNotice = null,
+            )
+        }
         saveSession()
         checkAutoplayRefill(mc, playbackEnded = false)
     }
@@ -929,19 +1321,27 @@ class PlaybackController(
     }
 
     fun jumpToIndex(index: Int) {
+        cancelPendingAutoSkip()
+        circuitBreaker.reset()
         val mc = controller ?: return
         if (index !in 0 until mc.mediaItemCount) return
+        val targetId = mc.getMediaItemAt(index).mediaId
+        pendingExplicitTrackId = targetId
+        _uiState.update { it.copy(activeFailure = null, errorMessage = null) }
         mc.seekTo(index, 0L)
         mc.prepare()
         mc.play()
     }
 
     fun togglePlayPause() {
+        cancelPendingAutoSkip()
         val mc = controller ?: return
         deviceMonitor.clearPendingReconnect()
         if (mc.isPlaying) {
             mc.pause()
         } else {
+            circuitBreaker.reset()
+            _uiState.update { it.copy(activeFailure = null, errorMessage = null) }
             if (mc.playbackState == Player.STATE_IDLE) mc.prepare()
             mc.play()
         }
@@ -954,20 +1354,28 @@ class PlaybackController(
     }
 
     fun skipNext() {
+        cancelPendingAutoSkip()
+        circuitBreaker.reset()
+        _uiState.update { it.copy(activeFailure = null, errorMessage = null) }
         val mc = controller ?: return
         if (mc.hasNextMediaItem()) {
             mc.seekToNextMediaItem()
+            mc.prepare()
             mc.play()
         }
     }
 
     fun skipPrevious() {
+        cancelPendingAutoSkip()
+        circuitBreaker.reset()
+        _uiState.update { it.copy(activeFailure = null, errorMessage = null) }
         val mc = controller ?: return
         if (mc.currentPosition > 3000L || !mc.hasPreviousMediaItem()) {
             mc.seekTo(0L)
         } else {
             mc.seekToPreviousMediaItem()
         }
+        mc.prepare()
         mc.play()
     }
 
@@ -993,20 +1401,74 @@ class PlaybackController(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
-    fun applyPinnedMatch(track: Track, match: YouTubeMatch) {
+    fun dismissActiveFailure() {
+        _uiState.update { it.copy(activeFailure = null) }
+    }
+
+    fun retryTrack(track: Track) {
+        cancelPendingAutoSkip()
+        circuitBreaker.reset()
+        ioScope.launch {
+            matchService.cachedMatch(track.id)?.let { matchService.forgetStream(it.videoId) }
+            if (track.videoId.isNotEmpty()) matchService.forgetStream(track.videoId)
+            audioCache.evictTrack(track.id)
+            serviceBridge.clearFailureFor(track.id)
+            scope.launch {
+                _uiState.update { s ->
+                    s.copy(
+                        activeFailure = null,
+                        errorMessage = null,
+                        failedTracks = s.failedTracks - track.id,
+                    )
+                }
+                val mc = controller ?: return@launch
+                trackRegistry.register(track)
+                trackRegistry.markRefresh(track.id)
+                val queueIdx = (0 until mc.mediaItemCount).firstOrNull { mc.getMediaItemAt(it).mediaId == track.id }
+                if (queueIdx != null) {
+                    pendingExplicitTrackId = track.id
+                    mc.replaceMediaItem(queueIdx, toMediaItem(track))
+                    mc.seekTo(queueIdx, 0L)
+                    mc.prepare()
+                    mc.play()
+                } else {
+                    playTracks(listOf(track.copy(playable = true)), 0)
+                }
+            }
+        }
+    }
+
+    fun applyPinnedMatch(track: Track, match: YouTubeMatch, playImmediately: Boolean = true) {
+        cancelPendingAutoSkip()
+        circuitBreaker.reset()
         ioScope.launch {
             matchService.pin(track.id, match)
             matchService.forgetStream(match.videoId)
             audioCache.evictTrack(track.id)
+            serviceBridge.clearFailureFor(track.id)
             scope.launch {
+                val rescued = track.copy(playable = true)
+                trackRegistry.register(rescued)
+                _uiState.update { s ->
+                    s.copy(
+                        activeFailure = if (s.activeFailure?.track?.id == track.id) null else s.activeFailure,
+                        failedTracks = s.failedTracks - track.id,
+                        errorMessage = null,
+                    )
+                }
                 val mc = controller ?: return@launch
-                if (_uiState.value.currentTrack?.id == track.id) {
-                    val idx = mc.currentMediaItemIndex
+                val queueIdx = (0 until mc.mediaItemCount).firstOrNull { mc.getMediaItemAt(it).mediaId == track.id }
+                if (queueIdx != null) {
                     trackRegistry.markRefresh(track.id)
-                    mc.replaceMediaItem(idx, toMediaItem(track))
-                    mc.seekTo(idx, 0L)
-                    mc.prepare()
-                    mc.play()
+                    mc.replaceMediaItem(queueIdx, toMediaItem(rescued))
+                    if (queueIdx == mc.currentMediaItemIndex || playImmediately) {
+                        pendingExplicitTrackId = track.id
+                        mc.seekTo(queueIdx, 0L)
+                        mc.prepare()
+                        mc.play()
+                    }
+                } else if (playImmediately) {
+                    playTracks(listOf(rescued), 0)
                 }
             }
         }

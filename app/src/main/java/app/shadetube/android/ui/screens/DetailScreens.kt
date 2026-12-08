@@ -78,6 +78,9 @@ import app.shadetube.android.model.PublicUserProfile
 import app.shadetube.android.model.Shelf
 import app.shadetube.android.model.Track
 import app.shadetube.android.model.bestUrl
+import app.shadetube.android.model.formatDurationMs
+import app.shadetube.android.soundcloud.SoundCloudParser
+import app.shadetube.android.youtube.YouTubeWebParser
 import app.shadetube.android.spotify.SessionState
 import app.shadetube.android.ui.components.ArtworkImage
 import app.shadetube.android.ui.components.EntityActionsBottomSheet
@@ -230,9 +233,17 @@ fun PlaylistDetailScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val totalDurationMs = playlist?.durationMs?.takeIf { it > 0L }
+                            ?: tracks.sumOf { it.durationMs.toLong() }
                         val metaSub = listOfNotNull(
+                            when {
+                                SoundCloudParser.isSoundCloudId(uri) -> stringResource(R.string.source_soundcloud)
+                                YouTubeWebParser.isYouTubeId(uri) -> stringResource(R.string.source_youtube)
+                                else -> null
+                            },
                             playlist?.ownerName?.takeIf { it.isNotEmpty() },
                             playlist?.takeIf { it.totalTracks > 0 }?.let { stringResource(R.string.songs_count, it.totalTracks) },
+                            totalDurationMs.takeIf { it > 0L }?.let { formatDurationMs(it.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) },
                         ).joinToString(" • ")
                         if (metaSub.isNotEmpty()) {
                             Spacer(Modifier.height(4.dp))
@@ -532,10 +543,18 @@ fun AlbumDetailScreen(
                                     firstArtist?.id?.let(onOpenArtist)
                                 },
                             )
+                            val albumDurMs = al.tracks.sumOf { it.durationMs.toLong() }
                             val sub = listOfNotNull(
+                                when {
+                                    SoundCloudParser.isSoundCloudId(uri) -> stringResource(R.string.source_soundcloud)
+                                    YouTubeWebParser.isYouTubeId(uri) -> stringResource(R.string.source_youtube)
+                                    uri.startsWith("local_album:") -> stringResource(R.string.source_local)
+                                    else -> null
+                                },
                                 al.primaryType.takeIf { it.isNotEmpty() },
                                 al.releaseDate.takeIf { it.isNotEmpty() },
                                 al.totalTracks.takeIf { it > 0 }?.let { stringResource(R.string.songs_count, it) },
+                                albumDurMs.takeIf { it > 0L }?.let { formatDurationMs(it.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) },
                             ).joinToString(" • ")
                             if (sub.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
@@ -703,10 +722,23 @@ fun ArtistDetailScreen(
                                     Icon(Icons.Rounded.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                                 }
                             }
-                            if (p.monthlyListeners > 0L) {
+                            val artistMeta = listOfNotNull(
+                                when {
+                                    SoundCloudParser.isSoundCloudId(uri) -> stringResource(R.string.source_soundcloud)
+                                    YouTubeWebParser.isYouTubeId(uri) -> stringResource(R.string.source_youtube)
+                                    uri.startsWith("local_artist:") -> stringResource(R.string.source_local)
+                                    else -> null
+                                },
+                                if (p.monthlyListeners > 0L) {
+                                    stringResource(R.string.monthly_listeners, NumberFormat.getInstance().format(p.monthlyListeners))
+                                } else if (p.followers > 0L) {
+                                    stringResource(R.string.followers_count, NumberFormat.getInstance().format(p.followers))
+                                } else null,
+                            ).joinToString(" • ")
+                            if (artistMeta.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = stringResource(R.string.monthly_listeners, NumberFormat.getInstance().format(p.monthlyListeners)),
+                                    text = artistMeta,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

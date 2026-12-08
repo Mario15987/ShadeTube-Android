@@ -229,6 +229,13 @@ class ShadeTubePlaybackService : MediaLibraryService() {
                 }
             }
 
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    container.serviceBridge.markRetrying(null)
+                    player.currentMediaItem?.mediaId?.let { container.serviceBridge.clearFailureFor(it) }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 val currentItem = player.currentMediaItem ?: return
                 val trackId = currentItem.mediaId
@@ -237,6 +244,7 @@ class ShadeTubePlaybackService : MediaLibraryService() {
                     cause.responseCode in setOf(403, 404, 410)
                 if (isHttpRefusal && retriedTrackId != trackId) {
                     retriedTrackId = trackId
+                    container.serviceBridge.markRetrying(trackId)
                     val meta = container.trackRegistry.resolvedMeta.value[trackId]
                     if (meta != null) {
                         container.matchService.forgetStream(meta.match.videoId)
@@ -248,11 +256,40 @@ class ShadeTubePlaybackService : MediaLibraryService() {
                     player.seekTo(idx, pos)
                     player.prepare()
                     player.play()
+                } else {
+                    container.serviceBridge.markRetrying(null)
+                    val existing = container.serviceBridge.lastFailureSignal.value
+                    val hasFreshResolvingSignal = existing != null &&
+                        existing.trackId == trackId &&
+                        System.currentTimeMillis() - existing.timestampMs < 8_000L
+                    if (!hasFreshResolvingSignal) {
+                        val meta = container.trackRegistry.resolvedMeta.value[trackId]
+                        val deepest = unwrapCause(error)
+                        val detail = when (cause) {
+                            is HttpDataSource.InvalidResponseCodeException ->
+                                "HTTP ${cause.responseCode} (${cause.responseMessage ?: "stream refused"})"
+                            else -> deepest.message?.takeIf { it.isNotBlank() }
+                                ?: error.message?.takeIf { it.isNotBlank() }
+                                ?: error.errorCodeName
+                        }
+                        container.serviceBridge.reportFailure(
+                            ServiceFailureSignal(
+                                trackId = trackId,
+                                sourceLabel = meta?.stream?.source ?: meta?.match?.sourceId.orEmpty(),
+                                mediaId = meta?.match?.videoId.orEmpty(),
+                                errorCode = error.errorCode,
+                                errorName = error.errorCodeName,
+                                exceptionClass = deepest.javaClass.simpleName,
+                                detail = detail,
+                            ),
+                        )
+                    }
                 }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 retriedTrackId = null
+                container.serviceBridge.markRetrying(null)
                 silentTailSinceMs = -1L
                 if (transitioningForTrackId != null && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
                     cancelActiveTransition(container)
@@ -327,7 +364,7 @@ class ShadeTubePlaybackService : MediaLibraryService() {
             .setUserAgent(InnerTubeClient.VISIONOS_USER_AGENT)
         val localOrHttpFactory = DefaultDataSource.Factory(this, okHttpFactory)
 
-        val resolvingRemoteFactory = ResolvingDataSource.Factory(okHttpFactory) { dataSpec: DataSpec ->
+        val resolvingRemoteFactory = ResolvingDataSource.Factory(localOrHttpFactory) { dataSpec: DataSpec ->
             val trackId = TrackRegistry.trackIdFromUri(dataSpec.uri)
             if (trackId == null) {
                 dataSpec
@@ -341,10 +378,32 @@ class ShadeTubePlaybackService : MediaLibraryService() {
                         container.matchService.resolveForPlayback(track, lowQuality, refresh)
                     }
                 } catch (e: Exception) {
-                    throw IOException(e.message ?: "Failed to resolve YouTube stream", e)
+                    val pinned = container.matchService.cachedMatch(trackId)
+                    val deepest = unwrapCause(e)
+                    container.serviceBridge.reportFailure(
+                        ServiceFailureSignal(
+                            trackId = trackId,
+                            sourceLabel = pinned?.sourceId ?: track.source,
+                            mediaId = pinned?.videoId ?: track.videoId,
+                            errorCode = 0,
+                            errorName = deepest.javaClass.simpleName,
+                            exceptionClass = deepest.javaClass.simpleName,
+                            detail = deepest.message?.takeIf { it.isNotBlank() }
+                                ?: e.message?.takeIf { it.isNotBlank() }
+                                ?: "Failed to resolve stream",
+                        ),
+                    )
+                    throw IOException(e.message ?: "Failed to resolve stream", e)
                 }
+                container.serviceBridge.clearFailureFor(trackId)
                 container.trackRegistry.recordResolved(trackId, resolved.match, resolved.stream)
-                dataSpec.withUri(Uri.parse(resolved.stream.url))
+                if (resolved.stream.source == "local") {
+                    val entity = runBlocking { container.database.localTrackDao().getById(resolved.match.videoId) }
+                        ?: throw IOException("Local track variant missing: ${resolved.match.videoId}")
+                    dataSpec.withUri(Uri.parse(entity.contentUri))
+                } else {
+                    dataSpec.withUri(Uri.parse(resolved.stream.url))
+                }
             }
         }
 
@@ -397,11 +456,19 @@ class ShadeTubePlaybackService : MediaLibraryService() {
         localOrHttpFactory: DefaultDataSource.Factory,
         cachedRemoteFactory: CacheDataSource.Factory,
     ): Pair<DataSource, DataSpec> {
-        // 1. Local SAF file
+        // 1. Local SAF file (native local track OR manually pinned local variant for an online track)
         if (trackId.startsWith(LocalLibraryScanner.LOCAL_TRACK_PREFIX)) {
             val entity = runBlocking { container.database.localTrackDao().getById(trackId) }
                 ?: throw IOException("Local track missing: $trackId")
             return localOrHttpFactory.createDataSource() to dataSpec.withUri(Uri.parse(entity.contentUri))
+        }
+        val pinnedLocal = container.matchService.cachedMatch(trackId)
+            ?.takeIf { it.sourceId == "local" && it.videoId.startsWith(LocalLibraryScanner.LOCAL_TRACK_PREFIX) }
+        if (pinnedLocal != null) {
+            val entity = runBlocking { container.database.localTrackDao().getById(pinnedLocal.videoId) }
+            if (entity != null) {
+                return localOrHttpFactory.createDataSource() to dataSpec.withUri(Uri.parse(entity.contentUri))
+            }
         }
         // 2. Podcast / Audiobook episode (local download or direct RSS audio URL)
         if (trackId.startsWith(PodcastRepository.PODCAST_TRACK_PREFIX)) {
@@ -425,6 +492,25 @@ class ShadeTubePlaybackService : MediaLibraryService() {
         }
         // 4. Online cached stream via YouTube / Piped / Invidious / SoundCloud
         return cachedRemoteFactory.createDataSource() to dataSpec
+    }
+
+    private fun unwrapCause(t: Throwable): Throwable {
+        var cur = t
+        var depth = 0
+        while (cur.cause != null && depth < 8) {
+            val next = cur.cause!!
+            if (next is app.shadetube.android.youtube.TrackUnavailableException ||
+                next is app.shadetube.android.youtube.VideoUnplayableException ||
+                next is app.shadetube.android.youtube.StreamRefusedError ||
+                next is app.shadetube.android.youtube.NoMatchError ||
+                next is app.shadetube.android.youtube.RateLimitException
+            ) {
+                return next
+            }
+            cur = next
+            depth++
+        }
+        return cur
     }
 
     private fun applyMainVolume() {

@@ -4,8 +4,12 @@ import androidx.media3.common.Player
 import app.shadetube.android.catalog.CatalogRepository
 import app.shadetube.android.model.LIKED_SONGS_URI
 import app.shadetube.android.model.Track
+import app.shadetube.android.offline.LocalLibraryScanner
 import app.shadetube.android.offline.PodcastRepository
+import app.shadetube.android.soundcloud.SoundCloudParser
+import app.shadetube.android.sources.LocalFilesMusicSource
 import app.shadetube.android.spotify.SpotifySession
+import app.shadetube.android.youtube.YouTubeWebParser
 import app.shadetube.android.ytmusic.YtMusicParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,6 +49,9 @@ object RadioPolicy {
         if (id.isBlank()) return null
         if (id == LIKED_SONGS_URI) return id
         if (isYtmSeed(id)) return id
+        if (isRegularYouTubeSeed(id)) return id
+        if (isSoundCloudSeed(id)) return id
+        if (isLocalSeed(id)) return id
         for (prefix in SPOTIFY_SEED_PREFIXES) {
             if (id.startsWith(prefix)) {
                 val rest = id.removePrefix(prefix)
@@ -55,6 +62,15 @@ object RadioPolicy {
         }
         return null
     }
+
+    fun isSoundCloudSeed(id: String): Boolean = SoundCloudParser.isSoundCloudId(id)
+
+    fun isRegularYouTubeSeed(id: String): Boolean = YouTubeWebParser.isYouTubeId(id)
+
+    fun isLocalSeed(id: String): Boolean =
+        id.startsWith(LocalLibraryScanner.LOCAL_TRACK_PREFIX) ||
+            id.startsWith(LocalFilesMusicSource.LOCAL_ARTIST_PREFIX) ||
+            id.startsWith(LocalFilesMusicSource.LOCAL_ALBUM_PREFIX)
 
     fun isYtmSeed(id: String): Boolean =
         id.startsWith(YtMusicParser.TRACK_PREFIX) ||
@@ -167,11 +183,35 @@ class RadioEngine(
         limit: Int = 35,
     ): RadioResult = withContext(Dispatchers.IO) {
         val raw = mutableListOf<Track>()
-        var sourceLabel = if (RadioPolicy.isYtmSeed(seed.id)) "YouTube Music" else "Spotify"
+        val ownerProvider = catalog.registry.ownerForEntity(seed.id)
+        var sourceLabel = when {
+            RadioPolicy.isSoundCloudSeed(seed.id) -> "SoundCloud"
+            RadioPolicy.isRegularYouTubeSeed(seed.id) -> "YouTube"
+            RadioPolicy.isLocalSeed(seed.id) -> "Local"
+            RadioPolicy.isYtmSeed(seed.id) -> "YouTube Music"
+            else -> "Spotify"
+        }
+
+        // First delegate to the modular MusicSource that owns this entity (YouTube, Local, SoundCloud, etc.)
+        if (ownerProvider != null && (RadioPolicy.isRegularYouTubeSeed(seed.id) || RadioPolicy.isLocalSeed(seed.id))) {
+            val providerTracks = runCatching { ownerProvider.radio(seed, limit + 15) }.getOrDefault(emptyList())
+            if (providerTracks.isNotEmpty()) {
+                raw.addAll(providerTracks)
+                sourceLabel = "${ownerProvider.id.displayName} Radio"
+            }
+        }
 
         when (seed.kind) {
             PlaybackRadioSeedKind.TRACK -> {
                 val track = seed.seedTrack
+                if (RadioPolicy.isSoundCloudSeed(seed.id)) {
+                    val scTracks = runCatching { catalog.soundCloud.relatedTracks(seed.id, limit = limit + 15) }
+                        .getOrDefault(emptyList())
+                    if (scTracks.isNotEmpty()) {
+                        raw.addAll(scTracks)
+                        sourceLabel = "SoundCloud Radio"
+                    }
+                }
                 val spotifyTracks = fetchSpotifyRadioIfSignedIn(seed.id, limit + 15)
                 if (spotifyTracks.isNotEmpty()) {
                     raw.addAll(spotifyTracks)
@@ -204,12 +244,36 @@ class RadioEngine(
                     }
                     if (raw.size < limit) {
                         val q = "${track.artists.firstOrNull()?.name.orEmpty()} ${track.name}".trim()
-                        raw.addAll(searchFallback(q, limit - raw.size))
+                        if (RadioPolicy.isSoundCloudSeed(seed.id)) {
+                            raw.addAll(runCatching { catalog.soundCloud.searchTracks(q, limit = limit - raw.size) }.getOrDefault(emptyList()))
+                        }
+                        if (raw.size < limit) {
+                            raw.addAll(searchFallback(q, limit - raw.size))
+                        }
                     }
                 }
             }
 
             PlaybackRadioSeedKind.ARTIST -> {
+                if (RadioPolicy.isSoundCloudSeed(seed.id)) {
+                    val page = runCatching { catalog.soundCloud.artistPage(seed.id) }.getOrNull()
+                    if (page != null) {
+                        sourceLabel = "SoundCloud Radio"
+                        val perSeed = mutableListOf<List<Track>>()
+                        if (page.topTracks.isNotEmpty()) perSeed.add(page.topTracks.take(10))
+                        for (t in page.topTracks.take(2)) {
+                            val rel = runCatching { catalog.soundCloud.relatedTracks(t.id, limit = 15) }.getOrDefault(emptyList())
+                            if (rel.isNotEmpty()) perSeed.add(rel)
+                        }
+                        for (sim in page.similar.take(3)) {
+                            val simPage = runCatching { catalog.soundCloud.artistPage(sim.id) }.getOrNull()
+                            if (simPage != null && simPage.topTracks.isNotEmpty()) {
+                                perSeed.add(simPage.topTracks.take(6))
+                            }
+                        }
+                        if (perSeed.isNotEmpty()) raw.addAll(RadioPolicy.interleaveLists(perSeed, limit + 10))
+                    }
+                }
                 val sp = fetchSpotifyRadioIfSignedIn(seed.id, limit + 15)
                 if (sp.isNotEmpty()) {
                     raw.addAll(sp)
@@ -374,6 +438,19 @@ class RadioEngine(
     }
 
     private suspend fun fetchTrackSubRadio(track: Track, limit: Int): List<Track> {
+        if (RadioPolicy.isRegularYouTubeSeed(track.id) || RadioPolicy.isLocalSeed(track.id)) {
+            val owner = catalog.registry.ownerForEntity(track.id)
+            if (owner != null) {
+                val sub = runCatching {
+                    owner.radio(PlaybackRadioSeed(PlaybackRadioSeedKind.TRACK, track.id, track.name, seedTrack = track), limit)
+                }.getOrDefault(emptyList())
+                if (sub.isNotEmpty()) return sub
+            }
+        }
+        if (SoundCloudParser.isTrackId(track.id)) {
+            val sc = runCatching { catalog.soundCloud.relatedTracks(track.id, limit = limit) }.getOrDefault(emptyList())
+            if (sc.isNotEmpty()) return sc
+        }
         val sp = fetchSpotifyRadioIfSignedIn(track.id, limit)
         if (sp.isNotEmpty()) return sp
         val ytmSeed = when {

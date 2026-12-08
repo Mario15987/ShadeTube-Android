@@ -10,17 +10,26 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.staticCompositionLocalOf
 import app.shadetube.android.audio.DeviceAutoEqBinding
 import app.shadetube.android.playback.AudioOutputDevice
 import app.shadetube.android.playback.OutputDeviceType
+import app.shadetube.android.playback.PlaybackDiagnosticEntry
+import app.shadetube.android.playback.PlaybackFailureInfo
+import app.shadetube.android.playback.PlaybackFailureKind
 import app.shadetube.android.playback.PreviewUiState
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -97,13 +106,19 @@ import androidx.compose.ui.unit.dp
 import app.shadetube.android.R
 import app.shadetube.android.model.CardItem
 import app.shadetube.android.model.CardKind
+import app.shadetube.android.model.PlaybackVariant
 import app.shadetube.android.model.Shelf
 import app.shadetube.android.model.Track
 import app.shadetube.android.model.bestUrl
 import app.shadetube.android.model.formatDurationMs
 import app.shadetube.android.playback.PlaybackUiState
+import app.shadetube.android.sources.MusicSourceId
 import app.shadetube.android.ui.theme.LocalCompactRows
 import app.shadetube.android.ui.theme.LocalCornerRadii
+import app.shadetube.android.ui.theme.ShadeLocalCyan
+import app.shadetube.android.ui.theme.ShadeSoundCloudOrange
+import app.shadetube.android.ui.theme.ShadeYouTubeClassicRed
+import app.shadetube.android.ui.theme.ShadeYoutubeRed
 import app.shadetube.android.youtube.MatchService
 import app.shadetube.android.youtube.YouTubeMatch
 import coil3.compose.SubcomposeAsyncImage
@@ -161,6 +176,24 @@ data class PreviewCallbacks(
 
 val LocalPreviewCallbacks = staticCompositionLocalOf<PreviewCallbacks?> { null }
 
+data class TrackFailureUiCallbacks(
+    val failedTracks: Map<String, PlaybackFailureInfo>,
+    val onPickSource: (Track) -> Unit,
+)
+
+val LocalTrackFailureCallbacks = staticCompositionLocalOf<TrackFailureUiCallbacks?> { null }
+
+@Composable
+fun playbackFailureReasonLabel(kind: PlaybackFailureKind): String = when (kind) {
+    PlaybackFailureKind.STREAM_UNAVAILABLE -> stringResource(R.string.playback_reason_stream_unavailable)
+    PlaybackFailureKind.SOURCE_ERROR -> stringResource(R.string.playback_reason_source_error)
+    PlaybackFailureKind.NETWORK_ERROR -> stringResource(R.string.playback_reason_network_error)
+    PlaybackFailureKind.DECODER_ERROR -> stringResource(R.string.playback_reason_decoder_error)
+    PlaybackFailureKind.EMPTY_STREAM -> stringResource(R.string.playback_reason_empty_stream)
+    PlaybackFailureKind.CONTENT_FILTERED -> stringResource(R.string.playback_reason_content_filtered)
+    PlaybackFailureKind.UNKNOWN -> stringResource(R.string.playback_reason_unknown)
+}
+
 private fun Modifier.tapOrHoldPreview(
     enabled: Boolean,
     previewEnabled: Boolean,
@@ -204,18 +237,25 @@ fun TrackRow(
     showArtwork: Boolean = true,
 ) {
     val titleColor = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    val alpha = if (track.playable) 1f else 0.45f
+    val alpha = if (track.playable) 1f else 0.58f
     val preview = LocalPreviewCallbacks.current
+    val failureCallbacks = LocalTrackFailureCallbacks.current
+    val trackFailure = failureCallbacks?.failedTracks?.get(track.id)
     val compact = LocalCompactRows.current
     val artRadius = LocalCornerRadii.current.art
+    val effectiveOnClick: () -> Unit = if (!track.playable && !track.isSoundCloud && failureCallbacks != null) {
+        { failureCallbacks.onPickSource(track) }
+    } else {
+        onClick
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .tapOrHoldPreview(
-                enabled = track.playable,
-                previewEnabled = preview?.enabled == true,
-                onClick = onClick,
+                enabled = track.playable || track.isSoundCloud || failureCallbacks != null,
+                previewEnabled = preview?.enabled == true && track.playable,
+                onClick = effectiveOnClick,
                 onHoldStart = { preview?.onStartTrack?.invoke(track) },
                 onHoldEnd = { preview?.onStop?.invoke() },
             )
@@ -249,6 +289,66 @@ fun TrackRow(
             )
             Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val sourceBadge = when {
+                    track.isSoundCloud -> "SC" to ShadeSoundCloudOrange
+                    track.isRegularYouTube -> "YT" to ShadeYouTubeClassicRed
+                    track.isLocal -> "LOC" to ShadeLocalCyan
+                    else -> null
+                }
+                if (sourceBadge != null) {
+                    Surface(
+                        color = sourceBadge.second.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(3.dp),
+                        modifier = Modifier.padding(end = 6.dp),
+                    ) {
+                        Text(
+                            text = sourceBadge.first,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = sourceBadge.second,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+                if (trackFailure != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(3.dp),
+                        modifier = Modifier.padding(end = 6.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.track_source_error_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                } else if (track.isPreview) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = RoundedCornerShape(3.dp),
+                        modifier = Modifier.padding(end = 6.dp),
+                    ) {
+                        Text(
+                            text = "30s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                } else if (!track.playable && track.availabilityNote.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(3.dp),
+                        modifier = Modifier.padding(end = 6.dp),
+                    ) {
+                        Text(
+                            text = if (track.availabilityNote == "geo_blocked") "GEO" else "N/A",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                }
                 if (track.explicit) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -279,6 +379,19 @@ fun TrackRow(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if ((trackFailure != null || !track.playable) && failureCallbacks != null) {
+            IconButton(
+                onClick = { failureCallbacks.onPickSource(track) },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SwapHoriz,
+                    contentDescription = stringResource(R.string.track_pick_source_cd),
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
         IconButton(onClick = onMoreClick, modifier = Modifier.size(36.dp)) {
             Icon(
@@ -532,6 +645,7 @@ fun TrackActionsBottomSheet(
     onPreview: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onStartRadio: (() -> Unit)? = null,
+    failureInfo: PlaybackFailureInfo? = null,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -556,6 +670,33 @@ fun TrackActionsBottomSheet(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            if (failureInfo != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "${playbackFailureReasonLabel(failureInfo.kind)} (${failureInfo.sourceLabel})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        if (failureInfo.technicalDetail.isNotBlank()) {
+                            Text(
+                                text = failureInfo.technicalDetail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
 
             SheetActionItem(
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
@@ -629,6 +770,7 @@ fun TrackActionsBottomSheet(
             SheetActionItem(
                 icon = Icons.Rounded.SwapHoriz,
                 label = stringResource(R.string.action_wrong_match),
+                tint = if (failureInfo != null || !track.playable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 onClick = { onDismiss(); onWrongMatch() },
             )
             if (onPreview != null) {
@@ -892,30 +1034,31 @@ fun MatchPickerBottomSheet(
     matchService: MatchService,
     onPick: (YouTubeMatch) -> Unit,
     onDismiss: () -> Unit,
+    failureInfo: PlaybackFailureInfo? = null,
 ) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
+    var selectedSource by remember { mutableStateOf<MusicSourceId?>(null) }
     var loading by remember { mutableStateOf(true) }
-    var candidates by remember { mutableStateOf<List<YouTubeMatch>>(emptyList()) }
+    var variants by remember { mutableStateOf<List<PlaybackVariant>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    fun load(manualQuery: String) {
+    fun load(manualQuery: String, sourceFilter: MusicSourceId?) {
         scope.launch {
             loading = true
             error = null
             runCatching {
-                if (manualQuery.isBlank()) matchService.candidates(track)
-                else matchService.searchCandidates(track, manualQuery)
+                matchService.variantCandidates(track, manualQuery = manualQuery, filterSource = sourceFilter)
             }.onSuccess {
-                candidates = it
+                variants = it
             }.onFailure {
-                error = it.message ?: "Failed to load candidates"
+                error = it.message ?: "Failed to load variants"
             }
             loading = false
         }
     }
 
-    LaunchedEffect(track.id) { load("") }
+    LaunchedEffect(track.id, selectedSource) { load(query, selectedSource) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -938,7 +1081,60 @@ fun MatchPickerBottomSheet(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(12.dp))
+            if (failureInfo != null) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${playbackFailureReasonLabel(failureInfo.kind)} • ${failureInfo.sourceLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            // Multi-source filter row (All / YT Music / YouTube / SoundCloud / Local)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    androidx.compose.material3.FilterChip(
+                        selected = selectedSource == null,
+                        onClick = { selectedSource = null },
+                        label = { Text(stringResource(R.string.filter_all)) },
+                    )
+                }
+                val pickableSources = listOf(
+                    MusicSourceId.YTMUSIC to R.string.source_ytmusic,
+                    MusicSourceId.YOUTUBE to R.string.source_youtube,
+                    MusicSourceId.SOUNDCLOUD to R.string.source_soundcloud,
+                    MusicSourceId.LOCAL to R.string.source_local,
+                )
+                items(pickableSources) { (srcId, labelRes) ->
+                    androidx.compose.material3.FilterChip(
+                        selected = selectedSource == srcId,
+                        onClick = { selectedSource = srcId },
+                        label = { Text(stringResource(labelRes)) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
 
             OutlinedTextField(
                 value = query,
@@ -948,18 +1144,18 @@ fun MatchPickerBottomSheet(
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = ""; load("") }) {
+                        IconButton(onClick = { query = ""; load("", selectedSource) }) {
                             Icon(Icons.Rounded.Close, contentDescription = null)
                         }
                     } else {
-                        IconButton(onClick = { load(query) }) {
+                        IconButton(onClick = { load(query, selectedSource) }) {
                             Icon(Icons.Rounded.Search, contentDescription = null)
                         }
                     }
                 },
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                    onSearch = { load(query) },
-                    onDone = { load(query) },
+                    onSearch = { load(query, selectedSource) },
+                    onDone = { load(query, selectedSource) },
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -975,40 +1171,91 @@ fun MatchPickerBottomSheet(
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
                 error != null -> Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
+                variants.isEmpty() -> Text(
+                    text = stringResource(R.string.nothing_here),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 else -> LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(340.dp),
                 ) {
-                    items(candidates, key = { it.videoId }) { item ->
-                        val selected = item.videoId == currentVideoId
+                    items(variants, key = { "${it.sourceId}|${it.mediaId}" }) { variant ->
+                        val selected = variant.mediaId == currentVideoId
+                        val badgeColor = when (variant.sourceId) {
+                            MusicSourceId.SOUNDCLOUD.code -> ShadeSoundCloudOrange
+                            MusicSourceId.YOUTUBE.code -> ShadeYouTubeClassicRed
+                            MusicSourceId.LOCAL.code -> ShadeLocalCyan
+                            else -> ShadeYoutubeRed
+                        }
+                        val badgeText = MusicSourceId.fromCode(variant.sourceId)?.shortBadge ?: "YT"
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
-                                    onPick(item)
+                                    onPick(
+                                        YouTubeMatch(
+                                            videoId = variant.mediaId,
+                                            title = variant.title,
+                                            channel = variant.subtitle,
+                                            durationSec = variant.durationSec,
+                                            score = variant.score,
+                                            manual = true,
+                                            thumbnailUrl = variant.thumbnailUrl,
+                                            sourceId = variant.sourceId,
+                                        ),
+                                    )
                                     onDismiss()
                                 }
                                 .padding(vertical = 8.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             ArtworkImage(
-                                url = item.thumbnailUrl,
-                                contentDescription = item.title,
+                                url = variant.thumbnailUrl,
+                                contentDescription = variant.title,
                                 modifier = Modifier.size(width = 72.dp, height = 42.dp),
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(
+                                        color = badgeColor.copy(alpha = 0.18f),
+                                        shape = RoundedCornerShape(3.dp),
+                                        modifier = Modifier.padding(end = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = badgeColor,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                    if (variant.isPreview) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                                            shape = RoundedCornerShape(3.dp),
+                                            modifier = Modifier.padding(end = 6.dp),
+                                        ) {
+                                            Text(
+                                                text = "30s",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = variant.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${item.channel} • ${formatDurationMs(item.durationSec * 1000)} • ${stringResource(R.string.match_score, item.score.roundToInt())}",
+                                    text = "${variant.subtitle} • ${formatDurationMs(variant.durationSec * 1000)} • ${stringResource(R.string.match_score, variant.score.roundToInt())}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1028,4 +1275,193 @@ fun MatchPickerBottomSheet(
             }
         }
     }
+}
+
+@Composable
+fun PlaybackFailureBanner(
+    failure: PlaybackFailureInfo,
+    onChooseSource: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val headerTitle = when {
+        failure.circuitBreakerTripped -> stringResource(R.string.playback_error_stopped_title)
+        failure.autoSkippedToNext -> stringResource(R.string.playback_error_skipping_title)
+        else -> stringResource(R.string.playback_error_title)
+    }
+    val reasonLabel = playbackFailureReasonLabel(failure.kind)
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        tonalElevation = 6.dp,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = headerTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${failure.track.name} • $reasonLabel (${failure.sourceLabel})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.92f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (failure.technicalDetail.isNotBlank()) {
+                        Text(
+                            text = failure.technicalDetail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalButton(
+                    onClick = onChooseSource,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.playback_action_choose_source), maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onRetry,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.playback_action_retry), maxLines = 1)
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = onOpenDiagnostics,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.BugReport,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.playback_action_diagnostics),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PlaybackDiagnosticsDialog(
+    entries: List<PlaybackDiagnosticEntry>,
+    onCopyReport: () -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.playback_diag_title)) },
+        text = {
+            if (entries.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.playback_diag_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(entries.take(30), key = { "${it.timestampMs}_${it.trackId}_${it.consecutiveCount}" }) { e ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = "${e.trackTitle} — ${e.artist}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${e.kind.name} • ${e.sourceLabel} • ${e.actionTaken}" +
+                                        if (e.errorCode != 0) " (#${e.errorCode})" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = e.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onCopyReport, enabled = entries.isNotEmpty()) {
+                Text(stringResource(R.string.playback_diag_copy))
+            }
+        },
+        dismissButton = {
+            Row {
+                if (entries.isNotEmpty()) {
+                    TextButton(onClick = onClear) {
+                        Text(stringResource(R.string.playback_diag_clear))
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        },
+    )
 }

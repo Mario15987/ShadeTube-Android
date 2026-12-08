@@ -16,6 +16,8 @@ import app.shadetube.android.audio.GraphicEqDsp
 import app.shadetube.android.audio.LoudnessMode
 import app.shadetube.android.audio.TransitionMode
 import app.shadetube.android.model.LibrarySortMode
+import app.shadetube.android.sources.MusicSourceId
+import app.shadetube.android.sources.MusicSourcePolicy
 import app.shadetube.android.ui.theme.AccentMode
 import app.shadetube.android.ui.theme.CornerStyle
 import app.shadetube.android.ui.theme.UiFontStyle
@@ -35,10 +37,11 @@ import kotlinx.coroutines.launch
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "shadetube_settings")
 
 enum class ThemeMode { AMOLED, DARK, LIGHT, SYSTEM }
-enum class CatalogPreference { AUTO, YTMUSIC }
+enum class CatalogPreference { AUTO, YTMUSIC, YOUTUBE, SOUNDCLOUD, LOCAL }
 enum class AppLanguage { SYSTEM, RU, EN, TR, UK, DE, ES, FR, PT, ID, JA, KO }
 enum class AltSourceMode { OFF, PIPED, INVIDIOUS }
 enum class CallFocusMode { NOTHING, DUCK, PAUSE }
+enum class SoundCloudUnavailableMode { AUTO_SKIP, FALLBACK_YOUTUBE, STOP_WITH_ERROR }
 
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.AMOLED,
@@ -51,7 +54,12 @@ data class AppSettings(
     // Phase 1: AltSource & Proxy & Library Sort
     val altSourceMode: AltSourceMode = AltSourceMode.OFF,
     val altSourceCustomUrl: String = "",
-    val altSoundCloudEnabled: Boolean = false,
+    val altSoundCloudEnabled: Boolean = true,
+    val soundCloudEnabled: Boolean = true,
+    val soundCloudUnavailableMode: SoundCloudUnavailableMode = SoundCloudUnavailableMode.AUTO_SKIP,
+    val soundCloudAllowPreviews: Boolean = false,
+    val enabledSources: Set<MusicSourceId> = MusicSourcePolicy.DEFAULT_ENABLED,
+    val sourcePriority: List<MusicSourceId> = MusicSourcePolicy.DEFAULT_PRIORITY,
     val proxyMode: ProxyMode = ProxyMode.SYSTEM,
     val proxyHost: String = "",
     val proxyPort: Int = 0,
@@ -186,6 +194,15 @@ class SettingsRepository(private val context: Context) {
                 }
             }
 
+            val scLegacyEnabled = prefs[KEY_SC_ENABLED] ?: true
+            val parsedEnabled = if (prefs[KEY_ENABLED_SOURCES] != null) {
+                MusicSourcePolicy.parseEnabledCsv(prefs[KEY_ENABLED_SOURCES])
+            } else {
+                if (scLegacyEnabled) MusicSourcePolicy.DEFAULT_ENABLED
+                else MusicSourcePolicy.DEFAULT_ENABLED - MusicSourceId.SOUNDCLOUD
+            }
+            val parsedPriority = MusicSourcePolicy.parsePriorityCsv(prefs[KEY_SOURCE_PRIORITY])
+
             AppSettings(
                 themeMode = prefs[KEY_THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.AMOLED,
                 dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
@@ -198,7 +215,14 @@ class SettingsRepository(private val context: Context) {
                 altSourceMode = prefs[KEY_ALT_SOURCE]?.let { runCatching { AltSourceMode.valueOf(it) }.getOrNull() }
                     ?: AltSourceMode.OFF,
                 altSourceCustomUrl = prefs[KEY_ALT_CUSTOM_URL] ?: "",
-                altSoundCloudEnabled = prefs[KEY_ALT_SOUNDCLOUD] ?: false,
+                altSoundCloudEnabled = prefs[KEY_ALT_SOUNDCLOUD] ?: true,
+                soundCloudEnabled = MusicSourceId.SOUNDCLOUD in parsedEnabled,
+                soundCloudUnavailableMode = prefs[KEY_SC_UNAVAILABLE_MODE]
+                    ?.let { runCatching { SoundCloudUnavailableMode.valueOf(it) }.getOrNull() }
+                    ?: SoundCloudUnavailableMode.AUTO_SKIP,
+                soundCloudAllowPreviews = prefs[KEY_SC_ALLOW_PREVIEWS] ?: false,
+                enabledSources = parsedEnabled,
+                sourcePriority = parsedPriority,
                 proxyMode = prefs[KEY_PROXY_MODE]?.let { runCatching { ProxyMode.valueOf(it) }.getOrNull() }
                     ?: ProxyMode.SYSTEM,
                 proxyHost = prefs[KEY_PROXY_HOST] ?: "",
@@ -402,6 +426,56 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_ALT_SOUNDCLOUD] = enabled }
     }
 
+    suspend fun setSoundCloudEnabled(enabled: Boolean) {
+        setSourceEnabled(MusicSourceId.SOUNDCLOUD, enabled)
+    }
+
+    suspend fun setSourceEnabled(id: MusicSourceId, enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            val current = if (prefs[KEY_ENABLED_SOURCES] != null) {
+                MusicSourcePolicy.parseEnabledCsv(prefs[KEY_ENABLED_SOURCES])
+            } else {
+                MusicSourcePolicy.DEFAULT_ENABLED
+            }
+            val next = MusicSourcePolicy.toggleSource(current, id, enabled)
+            prefs[KEY_ENABLED_SOURCES] = MusicSourcePolicy.formatEnabledCsv(next)
+            prefs[KEY_SC_ENABLED] = MusicSourceId.SOUNDCLOUD in next
+            val curPref = prefs[KEY_CATALOG]?.let { runCatching { CatalogPreference.valueOf(it) }.getOrNull() }
+            val prefRemoved = when (curPref) {
+                CatalogPreference.YTMUSIC -> MusicSourceId.YTMUSIC !in next
+                CatalogPreference.YOUTUBE -> MusicSourceId.YOUTUBE !in next
+                CatalogPreference.SOUNDCLOUD -> MusicSourceId.SOUNDCLOUD !in next
+                CatalogPreference.LOCAL -> MusicSourceId.LOCAL !in next
+                else -> false
+            }
+            if (prefRemoved) {
+                prefs[KEY_CATALOG] = CatalogPreference.AUTO.name
+            }
+        }
+    }
+
+    suspend fun moveSourcePriority(id: MusicSourceId, delta: Int) {
+        context.settingsDataStore.edit { prefs ->
+            val cur = MusicSourcePolicy.parsePriorityCsv(prefs[KEY_SOURCE_PRIORITY])
+            val next = MusicSourcePolicy.moveSource(cur, id, delta)
+            prefs[KEY_SOURCE_PRIORITY] = MusicSourcePolicy.formatPriorityCsv(next)
+        }
+    }
+
+    suspend fun resetSourcePriority() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[KEY_SOURCE_PRIORITY] = MusicSourcePolicy.formatPriorityCsv(MusicSourcePolicy.DEFAULT_PRIORITY)
+        }
+    }
+
+    suspend fun setSoundCloudUnavailableMode(mode: SoundCloudUnavailableMode) {
+        context.settingsDataStore.edit { it[KEY_SC_UNAVAILABLE_MODE] = mode.name }
+    }
+
+    suspend fun setSoundCloudAllowPreviews(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_SC_ALLOW_PREVIEWS] = enabled }
+    }
+
     suspend fun setProxySettings(
         mode: ProxyMode,
         host: String,
@@ -503,6 +577,11 @@ class SettingsRepository(private val context: Context) {
         private val KEY_ALT_SOURCE = stringPreferencesKey("alt_source_mode")
         private val KEY_ALT_CUSTOM_URL = stringPreferencesKey("alt_source_custom_url")
         private val KEY_ALT_SOUNDCLOUD = booleanPreferencesKey("alt_soundcloud_enabled")
+        private val KEY_SC_ENABLED = booleanPreferencesKey("soundcloud_enabled")
+        private val KEY_SC_UNAVAILABLE_MODE = stringPreferencesKey("soundcloud_unavailable_mode")
+        private val KEY_SC_ALLOW_PREVIEWS = booleanPreferencesKey("soundcloud_allow_previews")
+        private val KEY_ENABLED_SOURCES = stringPreferencesKey("enabled_music_sources")
+        private val KEY_SOURCE_PRIORITY = stringPreferencesKey("music_source_priority")
         private val KEY_PROXY_MODE = stringPreferencesKey("proxy_mode")
         private val KEY_PROXY_HOST = stringPreferencesKey("proxy_host")
         private val KEY_PROXY_PORT = intPreferencesKey("proxy_port")

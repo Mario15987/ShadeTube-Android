@@ -1,6 +1,6 @@
 # ShadeTube Android
 
-[![Version](https://img.shields.io/badge/version-0.16.2-DDFF47?style=flat-square&labelColor=0B0B0B)](https://github.com/Mario15987/ShadeTube-Android/releases/tag/v0.16.2)
+[![Version](https://img.shields.io/badge/version-0.16.3-DDFF47?style=flat-square&labelColor=0B0B0B)](https://github.com/Mario15987/ShadeTube-Android/releases/tag/v0.16.3)
 [![Android](https://img.shields.io/badge/Android-10%2B%20(API%2029–35)-1ED760?style=flat-square&labelColor=0B0B0B)](#установка)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-88C0D0?style=flat-square&labelColor=0B0B0B)](#сборка-из-исходников)
 [![License](https://img.shields.io/badge/License-BSD--4--Clause-A69E93?style=flat-square&labelColor=0B0B0B)](LICENSE)
@@ -48,7 +48,23 @@
 
 ---
 
-## Что нового в v0.16.2
+## Что нового в v0.16.3
+
+- **Исправлено мгновенное пролистывание треков альбома без звука (Playback Failure Guard)**:
+  - Внедрён **Circuit Breaker** (`PlaybackCircuitBreaker`): при сбое потока или декодирования допускается не более 1 отложенного перехода (`850 мс`); на 2-м сбое подряд (либо мгновенно при ошибке сети или срабатывании фильтра контента на явно выбранном треке) автопереход останавливается, плеер ставится на паузу и выводит понятную причину.
+  - Исправлена гонка между `ShadeTubePlaybackService` (повтор 403/404/410) и `PlaybackController`, а также сброс ошибки в `syncFromController` и потеря `error.cause` через Media3 IPC (реальные коды HTTP/Media3 и причины теперь пробрасываются через `PlaybackServiceBridge`).
+  - Добавлено обнаружение «тихого» мгновенного завершения трека (`EMPTY_STREAM`, < 1.5 сек без звука) и сброс счётчика сбоев только после ≥ 3 секунд реального воспроизведения.
+  - Улучшен фоллбэк потоков: `InnerTubeClient` использует цепочку `VISIONOS → ANDROID → TVHTML5_SIMPLY_EMBEDDED_PLAYER → IOS` с проверкой наличия аудиопотоков; `MatchService` при недоступности прямого `videoId` (например, 18+/гео-ограничение официального трека) автоматически ищет альтернативную загрузку YouTube, локальные файлы и SoundCloud.
+  - Добавлен баннер ошибки `PlaybackFailureBanner` (над мини-плеером и в экране плеера) с кнопками **«Выбрать источник»**, **«Повторить»** и **«Лог»**, быстрая смена источника прямо на карточках треков (`TrackRow`, бейдж «Сбой») и в очереди (`QueuePane`), а также журнал диагностики (`PlaybackDiagnosticsDialog` + `playback_diagnostics.log` + Logcat).
+- **Модульная архитектура источников (`MusicSource` / `MusicSourceRegistry`) и отдельный обычный YouTube**:
+  - Обычный **YouTube** (`ytv:`) добавлен как самостоятельный источник наряду с YouTube Music (`yt:` / `ytm:`): отдельный поиск видео/каналов/плейлистов, обработка ссылок `youtube.com`/`youtu.be`/`@handle`, рекомендации и Радио.
+  - В Настройках добавлена карточка **«Источники музыки и приоритет»**: включение/отключение каждого провайдера (Spotify, YT Music, YouTube, SoundCloud, Локальные файлы) и порядок приоритета `#1..#5` для поиска и фоллбэка.
+  - Обновлённый выбор варианта трека (`MatchPickerBottomSheet`) ищет и закрепляет варианты сразу по всем источникам (`YT Music / YouTube / SoundCloud / Local`) с мгновенным воспроизведением.
+- **Полноценный источник SoundCloud и ИИ Диджей (`AiDjEngine`)**:
+  - Самостоятельный поиск треков, артистов, сетов и альбомов SoundCloud, перехват ссылок `soundcloud.com`/`on.soundcloud.com`, Радио (`/related`), адаптивный **ИИ Диджей**, резервный фоллбэк при сбое основного потока, настройки Go+ 30-сек. превью, поведения при недоступности и хранение Client ID / OAuth-токена в Android Keystore.
+- **Тесты**: расширено до **67 модульных тестов** (+`SoundCloudIntegrationTest`, +`MusicSourceArchitectureTest`, +`PlaybackFailureGuardTest`).
+
+### В предыдущем обновлении (v0.16.2)
 
 - **Исправлено падение при запуске после смены языка**: устранена критическая ошибка в `MainActivity`, из-за которой выбор любого языка кроме «Как в системе» подменял `LocalContext` на `ContextImpl` (теряя `ActivityResultRegistryOwner` и роняя приложение при старте). Внедрена `Activity`-совместимая обёртка `LocalizedContextWrapper` с корректной передачей `LocalContext`, `LocalResources`, `LocalConfiguration`, `LocalActivityResultRegistryOwner` и `LocalOnBackPressedDispatcherOwner`.
 - **Безопасный fallback и защита локалей (`LocaleSafety`)**:
@@ -118,7 +134,7 @@
 - **Язык и UI**: Kotlin 2.4, Jetpack Compose (Material 3, Edge-to-Edge, 120 Гц), Coroutines / Flow
 - **Медиа и звук**: AndroidX Media3 (`ExoPlayer`, `MediaLibraryService`, кастомный float32/double64 DSP)
 - **Хранение и сеть**: Room (SQLite + KSP), DataStore Preferences, Android Keystore, OkHttp 5, Coil 3, `kotlinx.serialization`
-- **Тесты**: 54 модульных теста, покрывающих все 6 фаз (DSP/Media3 pipeline, Radio & Autoplay, LocaleSafety & i18n, TagWriter, парсеры RSS/TTML/KRC/YRC, PoW, AudioAligner, Camelot/SmartReorder, RuleLists, AES-GCM/ECDH JamCrypto, Shazam, Theme Studio WCAG, HomeLayout, CLDR i18n, SemVer Updater).
+- **Тесты**: 67 модульных тестов, покрывающих все 6 фаз и новые модули (DSP/Media3 pipeline, PlaybackFailureGuard, MusicSourceRegistry & YouTube Web, SoundCloud, Radio & Autoplay, LocaleSafety & i18n, TagWriter, парсеры RSS/TTML/KRC/YRC, PoW, AudioAligner, Camelot/SmartReorder, RuleLists, AES-GCM/ECDH JamCrypto, Shazam, Theme Studio WCAG, HomeLayout, CLDR i18n, SemVer Updater).
 
 Подробная архитектурная спецификация и чек-лист портирования находятся в [ANDROID_ROADMAP.md](ANDROID_ROADMAP.md).
 
@@ -127,7 +143,7 @@
 ## Установка
 
 1. Перейдите в раздел **[Releases](https://github.com/Mario15987/ShadeTube-Android/releases/latest)**.
-2. Для быстрой установки на **Samsung Galaxy S25 Ultra** (или любое устройство Android 10+ `arm64-v8a`) скачайте готовый подписанный `ShadeTube-0.16.2-debug.apk` (или подпишите компактный R8 `ShadeTube-0.16.2-arm64-v8a-release-unsigned.apk` своим ключом).
+2. Для быстрой установки на **Samsung Galaxy S25 Ultra** (или любое устройство Android 10+ `arm64-v8a`) скачайте готовый подписанный `ShadeTube-0.16.3-debug.apk` (или подпишите компактный R8 `ShadeTube-0.16.3-arm64-v8a-release-unsigned.apk` своим ключом).
 3. Разрешите установку из неизвестных источников и установите APK.
 
 ---
@@ -140,7 +156,7 @@
 git clone https://github.com/Mario15987/ShadeTube-Android.git
 cd ShadeTube-Android
 
-# Запуск всех 48 модульных тестов и сборка Debug APK
+# Запуск всех 67 модульных тестов и сборка Debug APK
 ./gradlew testDebugUnitTest assembleDebug
 
 # Сборка оптимизированного Release APK (arm64-v8a, R8 + shrinkResources)

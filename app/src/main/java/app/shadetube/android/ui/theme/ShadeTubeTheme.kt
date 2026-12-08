@@ -33,6 +33,9 @@ val ShadeVolt = Color(0xFFDDFF47)
 val ShadeVoltLight = Color(0xFFAED600)
 val ShadeSpotifyGreen = Color(0xFF1ED760)
 val ShadeYoutubeRed = Color(0xFFFF3D3D)
+val ShadeYouTubeClassicRed = Color(0xFFFF0033)
+val ShadeSoundCloudOrange = Color(0xFFFF5500)
+val ShadeLocalCyan = Color(0xFF4DD0E1)
 
 data class CornerRadiiSpec(
     val surface: Dp = 12.dp,

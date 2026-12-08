@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -87,13 +90,17 @@ import app.shadetube.android.spotify.SessionState
 import app.shadetube.android.ui.components.AccountSwitcherBottomSheet
 import app.shadetube.android.ui.components.AddToPlaylistBottomSheet
 import app.shadetube.android.ui.components.LocalPreviewCallbacks
+import app.shadetube.android.ui.components.LocalTrackFailureCallbacks
 import app.shadetube.android.ui.components.MatchPickerBottomSheet
 import app.shadetube.android.ui.components.MiniPlayerBar
 import app.shadetube.android.ui.components.OutputDevicePickerBottomSheet
+import app.shadetube.android.ui.components.PlaybackDiagnosticsDialog
+import app.shadetube.android.ui.components.PlaybackFailureBanner
 import app.shadetube.android.ui.components.PlaylistEditorDialog
 import app.shadetube.android.ui.components.PreviewCallbacks
 import app.shadetube.android.ui.components.PreviewOverlayBanner
 import app.shadetube.android.ui.components.TrackActionsBottomSheet
+import app.shadetube.android.ui.components.TrackFailureUiCallbacks
 import app.shadetube.android.ui.screens.AlbumDetailScreen
 import app.shadetube.android.ui.screens.ArtistDetailScreen
 import app.shadetube.android.ui.screens.AudiobooksScreen
@@ -349,9 +356,12 @@ private fun ShadeTubeRoot(
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
     var createPlaylistForTrack by remember { mutableStateOf<Track?>(null) }
     var matchPickerTrack by remember { mutableStateOf<Track?>(null) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var searchPrefill by remember { mutableStateOf("") }
+    val diagnosticEntries by container.playbackController.diagnosticLog.entries.collectAsState()
 
     val addedToPlFmt = stringResource(R.string.added_to_playlist)
+    val diagCopiedMsg = stringResource(R.string.playback_diag_copied)
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -508,7 +518,17 @@ private fun ShadeTubeRoot(
         )
     }
 
-    CompositionLocalProvider(LocalPreviewCallbacks provides previewCallbacks) {
+    val trackFailureCallbacks = remember(playbackState.failedTracks) {
+        TrackFailureUiCallbacks(
+            failedTracks = playbackState.failedTracks,
+            onPickSource = { failedTrack -> matchPickerTrack = failedTrack },
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalPreviewCallbacks provides previewCallbacks,
+        LocalTrackFailureCallbacks provides trackFailureCallbacks,
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -520,6 +540,15 @@ private fun ShadeTubeRoot(
                             PreviewOverlayBanner(
                                 state = previewState,
                                 onStop = { container.playbackController.stopPreview() },
+                            )
+                        }
+                        playbackState.activeFailure?.takeIf { !showNowPlaying }?.let { failure ->
+                            PlaybackFailureBanner(
+                                failure = failure,
+                                onChooseSource = { matchPickerTrack = failure.track },
+                                onRetry = { container.playbackController.retryTrack(failure.track) },
+                                onOpenDiagnostics = { showDiagnosticsDialog = true },
+                                onDismiss = { container.playbackController.dismissActiveFailure() },
                             )
                         }
                         if (playbackState.currentTrack != null) {
@@ -845,18 +874,29 @@ private fun ShadeTubeRoot(
                         }
                     }
 
-                    if (isLandscape && !isLoginScreen && playbackState.currentTrack != null) {
-                        val curId = playbackState.currentTrack!!.id
-                        MiniPlayerBar(
-                            state = playbackState,
-                            isLiked = curId in likedIds,
-                            onOpenNowPlaying = { showNowPlaying = true },
-                            onTogglePlay = { container.playbackController.togglePlayPause() },
-                            onNext = { container.playbackController.skipNext() },
-                            onPrev = { container.playbackController.skipPrevious() },
-                            onToggleLike = { scope.launch { container.spotifySession.toggleLike(curId) } },
-                            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
-                        )
+                    if (isLandscape && !isLoginScreen) {
+                        playbackState.activeFailure?.takeIf { !showNowPlaying }?.let { failure ->
+                            PlaybackFailureBanner(
+                                failure = failure,
+                                onChooseSource = { matchPickerTrack = failure.track },
+                                onRetry = { container.playbackController.retryTrack(failure.track) },
+                                onOpenDiagnostics = { showDiagnosticsDialog = true },
+                                onDismiss = { container.playbackController.dismissActiveFailure() },
+                            )
+                        }
+                        if (playbackState.currentTrack != null) {
+                            val curId = playbackState.currentTrack!!.id
+                            MiniPlayerBar(
+                                state = playbackState,
+                                isLiked = curId in likedIds,
+                                onOpenNowPlaying = { showNowPlaying = true },
+                                onTogglePlay = { container.playbackController.togglePlayPause() },
+                                onNext = { container.playbackController.skipNext() },
+                                onPrev = { container.playbackController.skipPrevious() },
+                                onToggleLike = { scope.launch { container.spotifySession.toggleLike(curId) } },
+                                modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+                            )
+                        }
                     }
                 }
             }
@@ -894,6 +934,10 @@ private fun ShadeTubeRoot(
                     navController.navigate(Routes.EQ_STUDIO)
                 },
                 onOpenOutputPicker = { showOutputPicker = true },
+                onRetryTrack = { t -> container.playbackController.retryTrack(t) },
+                onPickSourceForTrack = { t -> matchPickerTrack = t },
+                onDismissFailure = { container.playbackController.dismissActiveFailure() },
+                onOpenDiagnostics = { showDiagnosticsDialog = true },
                 onEnterPip = onEnterPip,
                 isInPipMode = isInPipMode,
             )
@@ -954,6 +998,8 @@ private fun ShadeTubeRoot(
                 scope.launch { snackbarHostState.showSnackbar("Queued download: ${t.name}") }
             },
             onStartRadio = { container.playbackController.startTrackRadio(t) },
+            failureInfo = playbackState.failedTracks[t.id]
+                ?: playbackState.activeFailure?.takeIf { it.track.id == t.id },
         )
     }
 
@@ -997,9 +1043,26 @@ private fun ShadeTubeRoot(
                 ?: playbackState.currentMatch?.takeIf { playbackState.currentTrack?.id == t.id }?.videoId,
             matchService = container.matchService,
             onPick = { picked ->
-                container.playbackController.applyPinnedMatch(t, picked)
+                container.playbackController.applyPinnedMatch(t, picked, playImmediately = true)
             },
             onDismiss = { matchPickerTrack = null },
+            failureInfo = playbackState.failedTracks[t.id]
+                ?: playbackState.activeFailure?.takeIf { it.track.id == t.id },
+        )
+    }
+
+    if (showDiagnosticsDialog) {
+        PlaybackDiagnosticsDialog(
+            entries = diagnosticEntries,
+            onCopyReport = {
+                val report = container.playbackController.diagnosticLog.formatReport()
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("ShadeTube Playback Diagnostics", report))
+                showDiagnosticsDialog = false
+                scope.launch { snackbarHostState.showSnackbar(diagCopiedMsg) }
+            },
+            onClear = { container.playbackController.diagnosticLog.clear() },
+            onDismiss = { showDiagnosticsDialog = false },
         )
     }
 }

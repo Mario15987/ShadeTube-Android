@@ -272,21 +272,39 @@ class InnerTubeClient(private val http: HttpClient) {
 
     suspend fun getPlayerStreams(videoId: String): List<InnerTubeStream> {
         val visitor = getVisitorData()
-        return try {
-            requestPlayerStreams(
-                videoId = videoId,
-                client = visionOsClientJson(visitor),
-                userAgent = VISIONOS_USER_AGENT,
-                visitorData = visitor,
-            )
-        } catch (e: VideoUnplayableException) {
-            requestPlayerStreams(
-                videoId = videoId,
-                client = androidClientJson(visitor),
-                userAgent = ANDROID_USER_AGENT,
-                visitorData = visitor,
-            )
+        val clients = listOf(
+            Triple(visionOsClientJson(visitor), VISIONOS_USER_AGENT, false),
+            Triple(androidClientJson(visitor), ANDROID_USER_AGENT, false),
+            Triple(tvEmbeddedClientJson(visitor), DEFAULT_USER_AGENT, true),
+            Triple(iosClientJson(visitor), IOS_USER_AGENT, false),
+        )
+        var lastError: Exception? = null
+        for ((clientJson, ua, includeThirdParty) in clients) {
+            try {
+                val streams = requestPlayerStreams(
+                    videoId = videoId,
+                    client = clientJson,
+                    userAgent = ua,
+                    visitorData = visitor,
+                    includeThirdPartyEmbed = includeThirdParty,
+                )
+                if (streams.any { it.isAudioOnly || it.isMuxed }) {
+                    return streams
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RateLimitException) {
+                throw e
+            } catch (e: VideoUnplayableException) {
+                if (lastError == null || lastError !is VideoUnplayableException) {
+                    lastError = e
+                }
+            } catch (e: Exception) {
+                if (lastError == null) lastError = e
+            }
         }
+        if (lastError != null) throw lastError
+        return emptyList()
     }
 
     private suspend fun requestPlayerStreams(
@@ -294,12 +312,26 @@ class InnerTubeClient(private val http: HttpClient) {
         client: JsonObject,
         userAgent: String,
         visitorData: String?,
+        includeThirdPartyEmbed: Boolean = false,
     ): List<InnerTubeStream> {
         val body = buildJsonObject {
             put("videoId", videoId)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
-            put("context", buildJsonObject { put("client", client) })
+            put(
+                "context",
+                buildJsonObject {
+                    put("client", client)
+                    if (includeThirdPartyEmbed) {
+                        put(
+                            "thirdParty",
+                            buildJsonObject {
+                                put("embedUrl", "https://www.youtube.com/")
+                            },
+                        )
+                    }
+                },
+            )
         }
         val raw = postYoutube(PLAYER_ENDPOINT, body.toString(), buildPlayerHeaders(userAgent, visitorData))
         val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
@@ -418,6 +450,28 @@ class InnerTubeClient(private val http: HttpClient) {
         put("androidSdkVersion", 30)
         put("osName", "Android")
         put("osVersion", "11")
+    }
+
+    private fun tvEmbeddedClientJson(visitorData: String?): JsonObject = buildJsonObject {
+        put("hl", "en")
+        put("gl", "US")
+        put("utcOffsetMinutes", 0)
+        if (!visitorData.isNullOrEmpty()) put("visitorData", visitorData)
+        put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
+        put("clientVersion", "2.0")
+    }
+
+    private fun iosClientJson(visitorData: String?): JsonObject = buildJsonObject {
+        put("hl", "en")
+        put("gl", "US")
+        put("utcOffsetMinutes", 0)
+        if (!visitorData.isNullOrEmpty()) put("visitorData", visitorData)
+        put("clientName", "IOS")
+        put("clientVersion", IOS_VERSION)
+        put("deviceMake", "Apple")
+        put("deviceModel", "iPhone16,2")
+        put("osName", "iPhone")
+        put("osVersion", "18.3.1.22D72")
     }
 
     private fun buildPlayerHeaders(userAgent: String, visitorData: String?): Map<String, String> =
@@ -547,6 +601,8 @@ class InnerTubeClient(private val http: HttpClient) {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         private const val ANDROID_VERSION = "21.26.364"
         private const val ANDROID_USER_AGENT = "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip"
+        private const val IOS_VERSION = "20.10.4"
+        private const val IOS_USER_AGENT = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)"
         private const val INNERTUBE_API_KEY = "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w"
         private const val CONSENT_COOKIE = "CAISEwgDEgk4MTM4MzYzNTIaAmVuIAEaBgiApPzGBg"
         private const val PLAYER_ENDPOINT = "https://www.youtube.com/youtubei/v1/player"

@@ -82,6 +82,18 @@
                 <data android:scheme="https" android:host="musicbrainz.org" />
             </intent-filter>
 
+            <!-- SoundCloud links -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="soundcloud.com" />
+                <data android:scheme="https" android:host="www.soundcloud.com" />
+                <data android:scheme="https" android:host="m.soundcloud.com" />
+                <data android:scheme="https" android:host="on.soundcloud.com" />
+                <data android:scheme="https" android:host="snd.sc" />
+            </intent-filter>
+
             <!-- Share text/URL into ShadeTube -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

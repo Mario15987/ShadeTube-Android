@@ -257,7 +257,7 @@ class ListeningStatsRepository(
                 durationMs = track.durationMs,
                 startedAtSec = (System.currentTimeMillis() - listenedMs) / 1000L,
                 listenedMs = listenedMs,
-                source = "live",
+                source = track.effectiveSource.ifEmpty { "live" },
             ),
         )
     }

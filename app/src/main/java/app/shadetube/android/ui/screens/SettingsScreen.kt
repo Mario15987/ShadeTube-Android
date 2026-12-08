@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,10 +23,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
@@ -61,9 +67,16 @@ import app.shadetube.android.core.ProxyMode
 import app.shadetube.android.core.ProxySupport
 import app.shadetube.android.core.ProxyTestResult
 import app.shadetube.android.core.SafeFormat
+import app.shadetube.android.core.SoundCloudUnavailableMode
 import app.shadetube.android.core.UpdateUiState
+import app.shadetube.android.sources.MusicSourceId
 import app.shadetube.android.spotify.SessionState
 import app.shadetube.android.ui.components.ArtworkImage
+import app.shadetube.android.ui.theme.ShadeLocalCyan
+import app.shadetube.android.ui.theme.ShadeSoundCloudOrange
+import app.shadetube.android.ui.theme.ShadeSpotifyGreen
+import app.shadetube.android.ui.theme.ShadeYouTubeClassicRed
+import app.shadetube.android.ui.theme.ShadeYoutubeRed
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -103,6 +116,13 @@ fun SettingsScreen(
 
     // AltSource custom URL state
     var customAltUrl by remember(settings.altSourceCustomUrl) { mutableStateOf(settings.altSourceCustomUrl) }
+
+    // SoundCloud optional credentials & test state (stored in Android Keystore)
+    val scClientIdState = rememberTextFieldState(initialText = container.matchService.soundCloud.getCustomClientId())
+    val scOAuthState = rememberTextFieldState(initialText = container.matchService.soundCloud.getOAuthToken())
+    var testingSoundCloud by remember { mutableStateOf(false) }
+    var soundCloudTestResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val scCredsSavedMsg = stringResource(R.string.sc_creds_saved)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -177,16 +197,223 @@ fun SettingsScreen(
                         onClick = { scope.launch { container.settings.setCatalogPreference(CatalogPreference.AUTO) } },
                         label = { Text(stringResource(R.string.catalog_auto)) },
                     )
-                    FilterChip(
-                        selected = settings.catalogPreference == CatalogPreference.YTMUSIC,
-                        onClick = { scope.launch { container.settings.setCatalogPreference(CatalogPreference.YTMUSIC) } },
-                        label = { Text(stringResource(R.string.catalog_ytm)) },
+                    if (MusicSourceId.YTMUSIC in settings.enabledSources) {
+                        FilterChip(
+                            selected = settings.catalogPreference == CatalogPreference.YTMUSIC,
+                            onClick = { scope.launch { container.settings.setCatalogPreference(CatalogPreference.YTMUSIC) } },
+                            label = { Text(stringResource(R.string.catalog_ytm)) },
+                        )
+                    }
+                    if (MusicSourceId.YOUTUBE in settings.enabledSources) {
+                        FilterChip(
+                            selected = settings.catalogPreference == CatalogPreference.YOUTUBE,
+                            onClick = { scope.launch { container.settings.setCatalogPreference(CatalogPreference.YOUTUBE) } },
+                            label = { Text(stringResource(R.string.source_youtube)) },
+                        )
+                    }
+                    if (MusicSourceId.SOUNDCLOUD in settings.enabledSources) {
+                        FilterChip(
+                            selected = settings.catalogPreference == CatalogPreference.SOUNDCLOUD,
+                            onClick = { scope.launch { container.settings.setCatalogPreference(CatalogPreference.SOUNDCLOUD) } },
+                            label = { Text(stringResource(R.string.catalog_soundcloud)) },
+                        )
+                    }
+                    if (MusicSourceId.LOCAL in settings.enabledSources) {
+                        FilterChip(
+                            selected = settings.catalogPreference == CatalogPreference.LOCAL,
+                            onClick = { scope.launch { container.settings.setCatalogPreference(CatalogPreference.LOCAL) } },
+                            label = { Text(stringResource(R.string.source_local)) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Modular Music Sources: Per-Source Enablement & Priority Order
+        item {
+            SettingsCard(title = stringResource(R.string.settings_sources_priority)) {
+                Text(
+                    text = stringResource(R.string.settings_sources_priority_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                val ordered = settings.sourcePriority
+                ordered.forEachIndexed { idx, srcId ->
+                    val enabled = srcId in settings.enabledSources
+                    val canDisable = !enabled || settings.enabledSources.size > 1
+                    val dotColor = when (srcId) {
+                        MusicSourceId.SPOTIFY -> ShadeSpotifyGreen
+                        MusicSourceId.YTMUSIC -> ShadeYoutubeRed
+                        MusicSourceId.YOUTUBE -> ShadeYouTubeClassicRed
+                        MusicSourceId.SOUNDCLOUD -> ShadeSoundCloudOrange
+                        MusicSourceId.LOCAL -> ShadeLocalCyan
+                    }
+                    val srcName = when (srcId) {
+                        MusicSourceId.SPOTIFY -> stringResource(R.string.source_spotify)
+                        MusicSourceId.YTMUSIC -> stringResource(R.string.source_ytmusic)
+                        MusicSourceId.YOUTUBE -> stringResource(R.string.source_youtube)
+                        MusicSourceId.SOUNDCLOUD -> stringResource(R.string.source_soundcloud)
+                        MusicSourceId.LOCAL -> stringResource(R.string.source_local)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "#${idx + 1}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.width(26.dp),
+                        )
+                        Canvas(modifier = Modifier.size(8.dp)) {
+                            drawCircle(color = dotColor)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = srcName,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            enabled = idx > 0,
+                            onClick = { scope.launch { container.settings.moveSourcePriority(srcId, -1) } },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            enabled = idx < ordered.lastIndex,
+                            onClick = { scope.launch { container.settings.moveSourcePriority(srcId, +1) } },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(Icons.Rounded.ArrowDownward, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Switch(
+                            checked = enabled,
+                            enabled = canDisable,
+                            onCheckedChange = { checked ->
+                                scope.launch { container.settings.setSourceEnabled(srcId, checked) }
+                            },
+                        )
+                    }
+                    if (idx < ordered.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { scope.launch { container.settings.resetSourcePriority() } },
+                ) {
+                    Text(stringResource(R.string.home_reset_layout))
+                }
+            }
+        }
+
+        // SoundCloud standalone source, backup fallback & credentials
+        item {
+            SettingsCard(title = stringResource(R.string.settings_soundcloud)) {
+                SettingsToggleRow(
+                    title = stringResource(R.string.sc_enable_standalone),
+                    subtitle = stringResource(R.string.sc_enable_standalone_desc),
+                    checked = settings.soundCloudEnabled,
+                    onCheckedChange = { scope.launch { container.settings.setSoundCloudEnabled(it) } },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.sc_enable_fallback),
+                    subtitle = stringResource(R.string.sc_enable_fallback_desc),
+                    checked = settings.altSoundCloudEnabled,
+                    onCheckedChange = { scope.launch { container.settings.setAltSoundCloudEnabled(it) } },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.sc_allow_previews),
+                    subtitle = stringResource(R.string.sc_allow_previews_desc),
+                    checked = settings.soundCloudAllowPreviews,
+                    onCheckedChange = { scope.launch { container.settings.setSoundCloudAllowPreviews(it) } },
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.sc_unavailable_behavior), style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val behaviors = listOf(
+                        SoundCloudUnavailableMode.AUTO_SKIP to stringResource(R.string.sc_behavior_skip),
+                        SoundCloudUnavailableMode.FALLBACK_YOUTUBE to stringResource(R.string.sc_behavior_youtube),
+                        SoundCloudUnavailableMode.STOP_WITH_ERROR to stringResource(R.string.sc_behavior_stop),
+                    )
+                    behaviors.forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.soundCloudUnavailableMode == mode,
+                            onClick = { scope.launch { container.settings.setSoundCloudUnavailableMode(mode) } },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedSecureTextField(
+                    state = scClientIdState,
+                    label = { Text(stringResource(R.string.sc_client_id_label)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedSecureTextField(
+                    state = scOAuthState,
+                    label = { Text(stringResource(R.string.sc_oauth_label)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            container.matchService.soundCloud.saveCredentials(
+                                clientId = scClientIdState.text.toString(),
+                                oauthToken = scOAuthState.text.toString(),
+                            )
+                            soundCloudTestResult = null
+                            scope.launch { snackbarHostState.showSnackbar(scCredsSavedMsg) }
+                        },
+                    ) {
+                        Text(stringResource(R.string.sc_save_creds))
+                    }
+                    OutlinedButton(
+                        enabled = !testingSoundCloud,
+                        onClick = {
+                            scope.launch {
+                                testingSoundCloud = true
+                                soundCloudTestResult = null
+                                container.matchService.soundCloud.saveCredentials(
+                                    clientId = scClientIdState.text.toString(),
+                                    oauthToken = scOAuthState.text.toString(),
+                                )
+                                soundCloudTestResult = container.matchService.soundCloud.testConnection()
+                                testingSoundCloud = false
+                            }
+                        },
+                    ) {
+                        if (testingSoundCloud) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.proxy_testing))
+                        } else {
+                            Text(stringResource(R.string.sc_test_btn))
+                        }
+                    }
+                }
+                soundCloudTestResult?.let { (ok, msg) ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                     )
                 }
             }
         }
 
-        // Backup Audio Sources (Piped / Invidious / SoundCloud)
+        // Backup Audio Sources (Piped / Invidious)
         item {
             SettingsCard(title = stringResource(R.string.settings_altsource)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -219,13 +446,6 @@ fun SettingsScreen(
                     ) {
                         Text(stringResource(R.string.apply))
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
-                    SettingsToggleRow(
-                        title = stringResource(R.string.altsource_soundcloud),
-                        subtitle = stringResource(R.string.altsource_soundcloud_desc),
-                        checked = settings.altSoundCloudEnabled,
-                        onCheckedChange = { scope.launch { container.settings.setAltSoundCloudEnabled(it) } },
-                    )
                 }
             }
         }

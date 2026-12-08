@@ -1,6 +1,5 @@
 package app.shadetube.android.catalog
 
-import app.shadetube.android.core.CatalogPreference
 import app.shadetube.android.core.LinkParser
 import app.shadetube.android.core.ParsedLink
 import app.shadetube.android.core.SettingsRepository
@@ -17,13 +16,42 @@ import app.shadetube.android.model.SearchResults
 import app.shadetube.android.model.Shelf
 import app.shadetube.android.model.Track
 import app.shadetube.android.musicbrainz.MusicBrainzClient
+import app.shadetube.android.soundcloud.SoundCloudResolvedEntity
+import app.shadetube.android.soundcloud.SoundCloudService
+import app.shadetube.android.sources.MusicSourceId
+import app.shadetube.android.sources.MusicSourceRegistry
 import app.shadetube.android.spotify.SpotifySession
 import app.shadetube.android.youtube.InnerTubeClient
+import app.shadetube.android.youtube.YouTubeWebClient
+import app.shadetube.android.youtube.YouTubeWebParser
 import app.shadetube.android.ytmusic.YtMusicClient
 import app.shadetube.android.ytmusic.YtMusicParser
-import app.shadetube.android.ytmusic.YtmPlaylistPage
 
-enum class ActiveCatalogSource { SPOTIFY, YTMUSIC }
+enum class ActiveCatalogSource {
+    SPOTIFY,
+    YTMUSIC,
+    YOUTUBE,
+    SOUNDCLOUD,
+    LOCAL;
+
+    fun toSourceId(): MusicSourceId = when (this) {
+        SPOTIFY -> MusicSourceId.SPOTIFY
+        YTMUSIC -> MusicSourceId.YTMUSIC
+        YOUTUBE -> MusicSourceId.YOUTUBE
+        SOUNDCLOUD -> MusicSourceId.SOUNDCLOUD
+        LOCAL -> MusicSourceId.LOCAL
+    }
+
+    companion object {
+        fun fromSourceId(id: MusicSourceId): ActiveCatalogSource = when (id) {
+            MusicSourceId.SPOTIFY -> SPOTIFY
+            MusicSourceId.YTMUSIC -> YTMUSIC
+            MusicSourceId.YOUTUBE -> YOUTUBE
+            MusicSourceId.SOUNDCLOUD -> SOUNDCLOUD
+            MusicSourceId.LOCAL -> LOCAL
+        }
+    }
+}
 
 sealed interface ResolvedLinkTarget {
     data class OpenPlaylist(val uri: String) : ResolvedLinkTarget
@@ -40,37 +68,39 @@ class CatalogRepository(
     private val spotifySession: SpotifySession,
     val ytMusic: YtMusicClient,
     private val innerTube: InnerTubeClient,
+    val youtubeWeb: YouTubeWebClient,
     val musicBrainz: MusicBrainzClient,
+    val soundCloud: SoundCloudService,
+    val registry: MusicSourceRegistry,
 ) {
-    private val ytmPlaylistPages = HashMap<String, YtmPlaylistPage>()
+    fun isSoundCloudEnabled(): Boolean = registry.isEnabled(MusicSourceId.SOUNDCLOUD)
 
-    fun activeSource(): ActiveCatalogSource {
-        val pref = settingsRepository.settings.value.catalogPreference
-        return if (pref == CatalogPreference.AUTO && spotifySession.isSignedIn) {
-            ActiveCatalogSource.SPOTIFY
-        } else {
-            ActiveCatalogSource.YTMUSIC
-        }
-    }
+    fun isSourceEnabled(id: MusicSourceId): Boolean = registry.isEnabled(id)
+
+    fun activeSource(): ActiveCatalogSource =
+        ActiveCatalogSource.fromSourceId(registry.activeCatalogSource())
 
     suspend fun home(): Pair<ActiveCatalogSource, List<Shelf>> {
-        val source = activeSource()
-        val shelves = if (source == ActiveCatalogSource.SPOTIFY) {
-            spotifySession.api.home()
-        } else {
-            ytMusic.home()
-        }
-        return source to shelves
+        val sourceId = registry.activeCatalogSource()
+        val provider = registry.get(sourceId)
+            ?: registry.orderedEnabledSources().firstOrNull()
+            ?: return ActiveCatalogSource.YTMUSIC to emptyList()
+        return ActiveCatalogSource.fromSourceId(provider.id) to provider.home()
     }
 
-    suspend fun search(query: String): Pair<ActiveCatalogSource, SearchResults> {
-        val source = activeSource()
-        val res = if (source == ActiveCatalogSource.SPOTIFY) {
-            spotifySession.api.search(query)
+    suspend fun search(
+        query: String,
+        sourceOverride: ActiveCatalogSource? = null,
+    ): Pair<ActiveCatalogSource, SearchResults> {
+        val requestedId = sourceOverride?.toSourceId()
+        val provider = if (requestedId != null) {
+            registry.get(requestedId)?.takeIf { registry.isEnabled(it.id) && it.isAvailable() }
+                ?: registry.get(registry.activeCatalogSource())
         } else {
-            ytMusic.search(query)
-        }
-        return source to res
+            registry.get(registry.activeCatalogSource())
+        } ?: registry.orderedEnabledSources().firstOrNull()
+            ?: return ActiveCatalogSource.YTMUSIC to SearchResults()
+        return ActiveCatalogSource.fromSourceId(provider.id) to provider.search(query)
     }
 
     suspend fun moodsAndGenres(): List<MoodSection> = ytMusic.moodsAndGenres()
@@ -81,52 +111,24 @@ class CatalogRepository(
     suspend fun charts(countryCode: String): List<Shelf> = ytMusic.charts(countryCode)
 
     suspend fun playlistTracks(uri: String, offset: Int = 0, limit: Int = 100): Pair<Page<Track>, Playlist> {
-        return if (uri.startsWith(YtMusicParser.PLAYLIST_PREFIX)) {
-            if (offset == 0) {
-                val page = ytMusic.playlist(uri)
-                synchronized(ytmPlaylistPages) { ytmPlaylistPages[uri] = page }
-                Page(
-                    items = page.tracks,
-                    offset = 0,
-                    total = if (page.playlist.countKnown) page.playlist.totalTracks else page.tracks.size,
-                    nextOffset = page.tracks.size,
-                    hasMore = page.continuation.isNotEmpty(),
-                ) to page.playlist
-            } else {
-                val prev = synchronized(ytmPlaylistPages) { ytmPlaylistPages[uri] }
-                if (prev == null || prev.continuation.isEmpty()) {
-                    Page<Track>(emptyList(), offset, offset, offset, false) to Playlist(uri, "")
-                } else {
-                    val more = ytMusic.playlistMore(prev)
-                    synchronized(ytmPlaylistPages) { ytmPlaylistPages[uri] = more }
-                    Page(
-                        items = more.tracks,
-                        offset = offset,
-                        total = maxOf(offset + more.tracks.size, more.playlist.totalTracks),
-                        nextOffset = offset + more.tracks.size,
-                        hasMore = more.continuation.isNotEmpty() && more.tracks.isNotEmpty(),
-                    ) to more.playlist
-                }
-            }
-        } else {
-            spotifySession.api.playlistTracks(uri, offset, limit)
-        }
+        val owner = registry.ownerForEntity(uri)
+            ?: registry.get(MusicSourceId.SPOTIFY)
+            ?: throw IllegalStateException("No provider registered for playlist $uri")
+        return owner.playlistTracks(uri, offset, limit)
     }
 
     suspend fun album(uri: String): Album {
-        return if (uri.startsWith(YtMusicParser.ALBUM_PREFIX)) {
-            ytMusic.album(uri)
-        } else {
-            spotifySession.api.album(uri)
-        }
+        val owner = registry.ownerForEntity(uri)
+            ?: registry.get(MusicSourceId.SPOTIFY)
+            ?: throw IllegalStateException("No provider registered for album $uri")
+        return owner.album(uri)
     }
 
     suspend fun artistPage(uri: String): ArtistPageData {
-        return if (uri.startsWith(YtMusicParser.ARTIST_PREFIX)) {
-            ytMusic.artistPage(uri)
-        } else {
-            spotifySession.api.artistPage(uri)
-        }
+        val owner = registry.ownerForEntity(uri)
+            ?: registry.get(MusicSourceId.SPOTIFY)
+            ?: throw IllegalStateException("No provider registered for artist $uri")
+        return owner.artistPage(uri)
     }
 
     suspend fun publicUserProfile(username: String): PublicUserProfile =
@@ -153,12 +155,16 @@ class CatalogRepository(
             }
             is ParsedLink.YouTubeVideo -> {
                 val details = runCatching { innerTube.getVideoDetails(parsed.videoId) }.getOrNull()
+                val channelArtistId = details?.channelId?.takeIf { it.isNotEmpty() }?.let { cid ->
+                    if (parsed.isMusic) YtMusicParser.artistId(cid) else YouTubeWebParser.artistId(cid)
+                }.orEmpty()
                 val track = Track(
-                    id = YtMusicParser.trackId(parsed.videoId),
+                    id = if (parsed.isMusic) YtMusicParser.trackId(parsed.videoId) else YouTubeWebParser.trackId(parsed.videoId),
                     name = details?.title?.ifEmpty { "YouTube Video" } ?: "YouTube Video",
-                    artists = details?.channelTitle?.takeIf { it.isNotEmpty() }?.let { listOf(ArtistRef("", it)) }
+                    artists = details?.channelTitle?.takeIf { it.isNotEmpty() }?.let { listOf(ArtistRef(channelArtistId, it)) }
                         ?: emptyList(),
                     album = AlbumRef(
+                        name = if (parsed.isMusic) "YouTube Music" else "YouTube",
                         images = listOf(
                             ImageRef(details?.thumbnailUrl?.ifEmpty { "https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg" }
                                 ?: "https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg"),
@@ -166,12 +172,23 @@ class CatalogRepository(
                     ),
                     durationMs = (details?.durationSec ?: 0) * 1000,
                     videoId = parsed.videoId,
+                    source = if (parsed.isMusic) "ytmusic" else "youtube",
                 )
                 ResolvedLinkTarget.PlayTrack(track)
             }
-            is ParsedLink.YouTubePlaylist -> ResolvedLinkTarget.OpenPlaylist(YtMusicParser.playlistId(parsed.playlistId))
+            is ParsedLink.YouTubePlaylist -> ResolvedLinkTarget.OpenPlaylist(
+                if (parsed.isMusic) YtMusicParser.playlistId(parsed.playlistId)
+                else YouTubeWebParser.playlistId(parsed.playlistId),
+            )
             is ParsedLink.YouTubeAlbum -> ResolvedLinkTarget.OpenAlbum(YtMusicParser.albumId(parsed.browseId))
-            is ParsedLink.YouTubeArtist -> ResolvedLinkTarget.OpenArtist(YtMusicParser.artistId(parsed.channelId))
+            is ParsedLink.YouTubeArtist -> ResolvedLinkTarget.OpenArtist(
+                if (parsed.isMusic) YtMusicParser.artistId(parsed.channelId)
+                else YouTubeWebParser.artistId(parsed.channelId),
+            )
+            is ParsedLink.YouTubeHandle -> {
+                val chId = runCatching { youtubeWeb.resolveHandleChannelId(parsed.handleUrl) }.getOrNull()
+                if (chId != null) ResolvedLinkTarget.OpenArtist(YouTubeWebParser.artistId(chId)) else null
+            }
             is ParsedLink.MusicBrainzRecording -> {
                 val entity = runCatching { musicBrainz.lookupRecording(parsed.mbid) }.getOrNull() ?: return null
                 val spLink = LinkParser.parse(entity.spotifyUri)
@@ -208,6 +225,22 @@ class CatalogRepository(
                 }
                 val artist = runCatching { search(entity.title).second.artists.firstOrNull() }.getOrNull()
                 if (artist != null) ResolvedLinkTarget.OpenArtist(artist.id) else ResolvedLinkTarget.OpenSearch(entity.title)
+            }
+            is ParsedLink.SoundCloudTrack -> {
+                val t = runCatching { soundCloud.trackById(parsed.uri) }.getOrNull()
+                if (t != null) ResolvedLinkTarget.PlayTrack(t) else null
+            }
+            is ParsedLink.SoundCloudPlaylist -> ResolvedLinkTarget.OpenPlaylist(parsed.uri)
+            is ParsedLink.SoundCloudAlbum -> ResolvedLinkTarget.OpenAlbum(parsed.uri)
+            is ParsedLink.SoundCloudArtist -> ResolvedLinkTarget.OpenArtist(parsed.uri)
+            is ParsedLink.SoundCloudUrl -> {
+                when (val resolved = runCatching { soundCloud.resolveUrl(parsed.url) }.getOrNull()) {
+                    is SoundCloudResolvedEntity.TrackEntity -> ResolvedLinkTarget.PlayTrack(resolved.track)
+                    is SoundCloudResolvedEntity.PlaylistEntity -> ResolvedLinkTarget.OpenPlaylist(resolved.uri)
+                    is SoundCloudResolvedEntity.AlbumEntity -> ResolvedLinkTarget.OpenAlbum(resolved.uri)
+                    is SoundCloudResolvedEntity.ArtistEntity -> ResolvedLinkTarget.OpenArtist(resolved.uri)
+                    null -> null
+                }
             }
         }
     }

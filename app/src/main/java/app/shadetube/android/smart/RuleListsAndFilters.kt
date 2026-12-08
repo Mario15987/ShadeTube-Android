@@ -214,6 +214,50 @@ enum class AiFilterMode { OFF, MARK, HIDE }
  * Autoplay refill, and JVM unit tests.
  */
 object ContentFilterEvaluator {
+    fun blockReason(
+        track: Track,
+        skipExplicit: Boolean,
+        aiFilterMode: AiFilterMode,
+        aiArtistsLower: Set<String>,
+        blacklistedTrackIds: Set<String>,
+        blacklistedArtistsLower: Set<String>,
+        snoozedTrackIds: Set<String>,
+        blockedGenresLower: Set<String> = emptySet(),
+        trackGenresLower: Set<String> = emptySet(),
+    ): String? {
+        if (!track.playable || track.name.isBlank()) return "unavailable"
+        if (skipExplicit && track.explicit) return "explicit"
+        if (aiFilterMode == AiFilterMode.HIDE && track.artists.any { a ->
+                val norm = a.name.trim().lowercase(Locale.ROOT)
+                norm.isNotEmpty() && norm in aiArtistsLower
+            }
+        ) return "ai_artist"
+        if (track.id in snoozedTrackIds) return "snooze"
+        if (track.id in blacklistedTrackIds) return "blacklist_track"
+        if (track.artists.any { a ->
+                a.id.lowercase(Locale.ROOT) in blacklistedArtistsLower ||
+                    a.name.trim().lowercase(Locale.ROOT) in blacklistedArtistsLower
+            }
+        ) return "blacklist_artist"
+        if (blockedGenresLower.isNotEmpty()) {
+            val combinedGenres = buildSet {
+                addAll(trackGenresLower)
+                if (track.genre.isNotBlank()) {
+                    track.genre.split(',', '/', ';')
+                        .map { it.trim().lowercase(Locale.ROOT) }
+                        .filter { it.isNotEmpty() }
+                        .forEach(::add)
+                }
+            }
+            if (combinedGenres.any { g -> blockedGenresLower.any { bg -> g.contains(bg) } }) return "genre"
+            val metaText = "${track.name} ${track.album.name} ${track.artistLine} ${track.genre}".lowercase(Locale.ROOT)
+            if (blockedGenresLower.any { bg -> bg.length >= 3 && Regex("""\b${Regex.escape(bg)}\b""").containsMatchIn(metaText) }) {
+                return "genre"
+            }
+        }
+        return null
+    }
+
     fun isTrackBlocked(
         track: Track,
         skipExplicit: Boolean,
@@ -224,30 +268,17 @@ object ContentFilterEvaluator {
         snoozedTrackIds: Set<String>,
         blockedGenresLower: Set<String> = emptySet(),
         trackGenresLower: Set<String> = emptySet(),
-    ): Boolean {
-        if (!track.playable || track.name.isBlank()) return true
-        if (skipExplicit && track.explicit) return true
-        if (aiFilterMode == AiFilterMode.HIDE && track.artists.any { a ->
-                val norm = a.name.trim().lowercase(Locale.ROOT)
-                norm.isNotEmpty() && norm in aiArtistsLower
-            }
-        ) return true
-        if (track.id in snoozedTrackIds) return true
-        if (track.id in blacklistedTrackIds) return true
-        if (track.artists.any { a ->
-                a.id.lowercase(Locale.ROOT) in blacklistedArtistsLower ||
-                    a.name.trim().lowercase(Locale.ROOT) in blacklistedArtistsLower
-            }
-        ) return true
-        if (blockedGenresLower.isNotEmpty()) {
-            if (trackGenresLower.any { g -> blockedGenresLower.any { bg -> g.contains(bg) } }) return true
-            val metaText = "${track.name} ${track.album.name} ${track.artistLine}".lowercase(Locale.ROOT)
-            if (blockedGenresLower.any { bg -> bg.length >= 3 && Regex("""\b${Regex.escape(bg)}\b""").containsMatchIn(metaText) }) {
-                return true
-            }
-        }
-        return false
-    }
+    ): Boolean = blockReason(
+        track = track,
+        skipExplicit = skipExplicit,
+        aiFilterMode = aiFilterMode,
+        aiArtistsLower = aiArtistsLower,
+        blacklistedTrackIds = blacklistedTrackIds,
+        blacklistedArtistsLower = blacklistedArtistsLower,
+        snoozedTrackIds = snoozedTrackIds,
+        blockedGenresLower = blockedGenresLower,
+        trackGenresLower = trackGenresLower,
+    ) != null
 }
 
 /**
@@ -399,13 +430,13 @@ class ContentFilterManager(
         _aiArtists.value.size
     }
 
-    suspend fun shouldSkipTrack(accountId: String, track: Track): Boolean = withContext(Dispatchers.IO) {
+    suspend fun skipReasonForTrack(accountId: String, track: Track): String? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis() / 1000L
         val snoozedIds = filterDao.getActiveSnoozed(accountId, now).map { it.trackId }.toSet()
         val bl = filterDao.getBlacklist(accountId)
         val blTrackIds = bl.filter { it.kind == "track" }.map { it.targetId }.toSet()
         val blArtists = bl.filter { it.kind == "artist" }.map { it.targetId.trim().lowercase(Locale.ROOT) }.toSet()
-        ContentFilterEvaluator.isTrackBlocked(
+        ContentFilterEvaluator.blockReason(
             track = track,
             skipExplicit = _skipExplicit.value,
             aiFilterMode = _aiFilterMode.value,
@@ -416,6 +447,9 @@ class ContentFilterManager(
             blockedGenresLower = _blockedGenres.value,
         )
     }
+
+    suspend fun shouldSkipTrack(accountId: String, track: Track): Boolean =
+        skipReasonForTrack(accountId, track) != null
 
     /**
      * Filters a candidate batch (Radio / Autoplay) in a single DB round-trip against Blacklist,
