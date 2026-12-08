@@ -1,6 +1,6 @@
 # ShadeTube Android
 
-[![Version](https://img.shields.io/badge/version-0.16.3-DDFF47?style=flat-square&labelColor=0B0B0B)](https://github.com/Mario15987/ShadeTube-Android/releases/tag/v0.16.3)
+[![Version](https://img.shields.io/badge/version-0.16.4-DDFF47?style=flat-square&labelColor=0B0B0B)](https://github.com/Mario15987/ShadeTube-Android/releases/tag/v0.16.4)
 [![Android](https://img.shields.io/badge/Android-10%2B%20(API%2029–35)-1ED760?style=flat-square&labelColor=0B0B0B)](#установка)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-88C0D0?style=flat-square&labelColor=0B0B0B)](#сборка-из-исходников)
 [![License](https://img.shields.io/badge/License-BSD--4--Clause-A69E93?style=flat-square&labelColor=0B0B0B)](LICENSE)
@@ -48,7 +48,22 @@
 
 ---
 
-## Что нового в v0.16.3
+## Что нового в v0.16.4
+
+- **Интерактивный «ИИ Диджей» в стиле Spotify DJ (`AiDjEngine` + `AiDjVoiceHost`)**:
+  - Непрерывный эфир со сменой тематических музыкальных блоков (любимая ротация, свежие открытия, смена вайба, ностальгия по эпохе, пик энергии, чилл, редкие треки, свободные запросы) и предзагрузкой следующего блока без пауз.
+  - Короткие реплики ИИ-ведущего на русском и английском языках перед новым блоком: текстовая карточка в экране плеера (`AiDjHostOverlayCard`) + опциональная озвучка через системный Android TTS (`AiDjVoiceHost`) с мягким приглушением музыки (`ducking` 20% → 100%).
+  - Управление эфиром на лету (`AiDjLiveSheet` + кнопка **DJ** в плеере): «Смени вайб», «Больше похожего», повышение/понижение энергии, текстовый и голосовой запрос (распознавание BPM, настроения, эпохи, инструментала без вокала), переключение режима реплик (*Голос + текст / Только текст / Только музыка*) и источников.
+  - Интеграция с **AutoMix** и **Smart Reorder** (гармоничный порядок треков по BPM/тональности Camelot), сохранение текущего DJ-сета в плейлист (Spotify / именованная очередь / `.m3u8`), строгое соблюдение фильтров контента (чёрный список, AI-фильтр, Skip Explicit, Snooze, Приватная сессия) и отдельный раздел **«ИИ Диджей»** в Настройках (включая опциональное подключение Gemini / OpenAI-совместимого API с хранением ключа в Android Keystore и тихим офлайн-фоллбэком).
+- **Исправления мобильной верстки экрана «Сейчас играет» и карточки «ИИ Диджей»**:
+  - Устранено перекрытие вкладок и названия трека обложкой альбома при открытой карточке ИИ Диджея: обложка и inline-видео теперь строго ограничиваются доступной высотой через `BoxWithConstraints` (`computeSquareArtworkSize` / `computeAspectFitSize`), а на компактных экранах включается плавная прокрутка.
+  - Карточка `AiDjHostOverlayCard` больше не обрезает подводки на 3-й строке (`softWrap = true`, `lineHeight = 19.sp`, плавный рост высоты и внутренний скролл для длинных фраз), а кнопка «Пропустить голос» вынесена отдельно.
+  - Вкладки «Плеер / Текст / Очередь» переведены на `NowPlayingTabSwitcher` с `IntrinsicSize.Min`, корректными отступами и `maxLines = 1` без вертикальной и горизонтальной обрезки.
+  - Бейдж качества в шапке (`AudioQualityBadge` + `QualityBadgeSpec`) использует реальный замер ширины (`TextMeasurer`) с 3-уровневой адаптацией (`полная строка → компактная 146k → чистый 2-строчный перенос`), полностью убирая бессмысленную обрезку вида `• 4...`.
+  - Нижняя панель быстрых действий (`PlayerQuickActionsDock`) переведена в адаптивный горизонтально прокручиваемый док с зонами касания `≥ 44 dp`, центрированием на широких экранах и индикацией прокрутки по краям — все 8 кнопок (включая Приватную сессию) доступны без сжатия и обрезания.
+- **Тесты**: расширено до **76 модульных тестов** (+`AiDjBroadcastTest`, +`NowPlayingLayoutTest`).
+
+### В предыдущем обновлении (v0.16.3)
 
 - **Исправлено мгновенное пролистывание треков альбома без звука (Playback Failure Guard)**:
   - Внедрён **Circuit Breaker** (`PlaybackCircuitBreaker`): при сбое потока или декодирования допускается не более 1 отложенного перехода (`850 мс`); на 2-м сбое подряд (либо мгновенно при ошибке сети или срабатывании фильтра контента на явно выбранном треке) автопереход останавливается, плеер ставится на паузу и выводит понятную причину.
@@ -134,7 +149,7 @@
 - **Язык и UI**: Kotlin 2.4, Jetpack Compose (Material 3, Edge-to-Edge, 120 Гц), Coroutines / Flow
 - **Медиа и звук**: AndroidX Media3 (`ExoPlayer`, `MediaLibraryService`, кастомный float32/double64 DSP)
 - **Хранение и сеть**: Room (SQLite + KSP), DataStore Preferences, Android Keystore, OkHttp 5, Coil 3, `kotlinx.serialization`
-- **Тесты**: 67 модульных тестов, покрывающих все 6 фаз и новые модули (DSP/Media3 pipeline, PlaybackFailureGuard, MusicSourceRegistry & YouTube Web, SoundCloud, Radio & Autoplay, LocaleSafety & i18n, TagWriter, парсеры RSS/TTML/KRC/YRC, PoW, AudioAligner, Camelot/SmartReorder, RuleLists, AES-GCM/ECDH JamCrypto, Shazam, Theme Studio WCAG, HomeLayout, CLDR i18n, SemVer Updater).
+- **Тесты**: 76 модульных тестов, покрывающих все 6 фаз и новые модули (DSP/Media3 pipeline, AiDjBroadcast & DjPromptParser, NowPlayingLayout & QualityBadgeSpec, PlaybackFailureGuard, MusicSourceRegistry & YouTube Web, SoundCloud, Radio & Autoplay, LocaleSafety & i18n, TagWriter, парсеры RSS/TTML/KRC/YRC, PoW, AudioAligner, Camelot/SmartReorder, RuleLists, AES-GCM/ECDH JamCrypto, Shazam, Theme Studio WCAG, HomeLayout, CLDR i18n, SemVer Updater).
 
 Подробная архитектурная спецификация и чек-лист портирования находятся в [ANDROID_ROADMAP.md](ANDROID_ROADMAP.md).
 
@@ -143,7 +158,7 @@
 ## Установка
 
 1. Перейдите в раздел **[Releases](https://github.com/Mario15987/ShadeTube-Android/releases/latest)**.
-2. Для быстрой установки на **Samsung Galaxy S25 Ultra** (или любое устройство Android 10+ `arm64-v8a`) скачайте готовый подписанный `ShadeTube-0.16.3-debug.apk` (или подпишите компактный R8 `ShadeTube-0.16.3-arm64-v8a-release-unsigned.apk` своим ключом).
+2. Для быстрой установки на **Samsung Galaxy S25 Ultra** (или любое устройство Android 10+ `arm64-v8a`) скачайте готовый подписанный `ShadeTube-0.16.4-debug.apk` (или подпишите компактный R8 `ShadeTube-0.16.4-arm64-v8a-release-unsigned.apk` своим ключом).
 3. Разрешите установку из неизвестных источников и установите APK.
 
 ---
@@ -156,7 +171,7 @@
 git clone https://github.com/Mario15987/ShadeTube-Android.git
 cd ShadeTube-Android
 
-# Запуск всех 67 модульных тестов и сборка Debug APK
+# Запуск всех 76 модульных тестов и сборка Debug APK
 ./gradlew testDebugUnitTest assembleDebug
 
 # Сборка оптимизированного Release APK (arm64-v8a, R8 + shrinkResources)

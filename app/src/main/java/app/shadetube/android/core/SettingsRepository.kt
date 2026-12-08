@@ -42,6 +42,8 @@ enum class AppLanguage { SYSTEM, RU, EN, TR, UK, DE, ES, FR, PT, ID, JA, KO }
 enum class AltSourceMode { OFF, PIPED, INVIDIOUS }
 enum class CallFocusMode { NOTHING, DUCK, PAUSE }
 enum class SoundCloudUnavailableMode { AUTO_SKIP, FALLBACK_YOUTUBE, STOP_WITH_ERROR }
+enum class AiDjCommentaryMode { VOICE_AND_TEXT, TEXT_ONLY, MUSIC_ONLY }
+enum class AiDjProviderMode { LOCAL, GEMINI, OPENAI_COMPAT }
 
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.AMOLED,
@@ -83,6 +85,15 @@ data class AppSettings(
     val callFocusMode: CallFocusMode = CallFocusMode.DUCK,
     val holdPreviewEnabled: Boolean = true,
     val autoplayEnabled: Boolean = true,
+    // AI DJ (Spotify-style interactive continuous host)
+    val aiDjCommentaryMode: AiDjCommentaryMode = AiDjCommentaryMode.VOICE_AND_TEXT,
+    val aiDjBlockLength: Int = 4,
+    val aiDjAutoMixEnabled: Boolean = true,
+    val aiDjProviderMode: AiDjProviderMode = AiDjProviderMode.LOCAL,
+    val aiDjVoiceName: String = "",
+    val aiDjVoiceSpeed: Float = 1.05f,
+    val aiDjCustomModel: String = "",
+    val aiDjCustomBaseUrl: String = "",
     // Phase 6: Theme Studio, Personalization & Updates
     val themePresetId: String = "amoled",
     val accentMode: AccentMode = AccentMode.COVER,
@@ -251,6 +262,18 @@ class SettingsRepository(private val context: Context) {
                     ?: CallFocusMode.DUCK,
                 holdPreviewEnabled = prefs[KEY_HOLD_PREVIEW] ?: true,
                 autoplayEnabled = prefs[KEY_AUTOPLAY_ENABLED] ?: true,
+                aiDjCommentaryMode = prefs[KEY_AI_DJ_COMMENTARY]?.let {
+                    runCatching { AiDjCommentaryMode.valueOf(it) }.getOrNull()
+                } ?: AiDjCommentaryMode.VOICE_AND_TEXT,
+                aiDjBlockLength = (prefs[KEY_AI_DJ_BLOCK_LEN] ?: 4).coerceIn(3, 8),
+                aiDjAutoMixEnabled = prefs[KEY_AI_DJ_AUTOMIX] ?: true,
+                aiDjProviderMode = prefs[KEY_AI_DJ_PROVIDER]?.let {
+                    runCatching { AiDjProviderMode.valueOf(it) }.getOrNull()
+                } ?: AiDjProviderMode.LOCAL,
+                aiDjVoiceName = prefs[KEY_AI_DJ_VOICE_NAME] ?: "",
+                aiDjVoiceSpeed = (prefs[KEY_AI_DJ_VOICE_SPEED] ?: 1.05f).coerceIn(0.75f, 1.5f),
+                aiDjCustomModel = prefs[KEY_AI_DJ_MODEL] ?: "",
+                aiDjCustomBaseUrl = prefs[KEY_AI_DJ_BASE_URL] ?: "",
                 themePresetId = prefs[KEY_THEME_PRESET_ID] ?: when (prefs[KEY_THEME]) {
                     ThemeMode.DARK.name -> "dark"
                     ThemeMode.LIGHT.name -> "light"
@@ -565,6 +588,39 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_AUTOPLAY_ENABLED] = enabled }
     }
 
+    // --- AI DJ Mutators ---
+
+    suspend fun setAiDjCommentaryMode(mode: AiDjCommentaryMode) {
+        context.settingsDataStore.edit { it[KEY_AI_DJ_COMMENTARY] = mode.name }
+    }
+
+    suspend fun setAiDjBlockLength(tracksPerBlock: Int) {
+        context.settingsDataStore.edit { it[KEY_AI_DJ_BLOCK_LEN] = tracksPerBlock.coerceIn(3, 8) }
+    }
+
+    suspend fun setAiDjAutoMixEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_AI_DJ_AUTOMIX] = enabled }
+    }
+
+    suspend fun setAiDjProviderMode(mode: AiDjProviderMode) {
+        context.settingsDataStore.edit { it[KEY_AI_DJ_PROVIDER] = mode.name }
+    }
+
+    suspend fun setAiDjVoiceName(voiceName: String) {
+        context.settingsDataStore.edit { it[KEY_AI_DJ_VOICE_NAME] = voiceName.trim() }
+    }
+
+    suspend fun setAiDjVoiceSpeed(speed: Float) {
+        context.settingsDataStore.edit { it[KEY_AI_DJ_VOICE_SPEED] = speed.coerceIn(0.75f, 1.5f) }
+    }
+
+    suspend fun setAiDjCustomEndpoint(model: String, baseUrl: String) {
+        context.settingsDataStore.edit {
+            it[KEY_AI_DJ_MODEL] = model.trim()
+            it[KEY_AI_DJ_BASE_URL] = baseUrl.trim()
+        }
+    }
+
     companion object {
         private val KEY_THEME = stringPreferencesKey("theme_mode")
         private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
@@ -604,6 +660,14 @@ class SettingsRepository(private val context: Context) {
         private val KEY_CALL_FOCUS = stringPreferencesKey("call_focus_mode")
         private val KEY_HOLD_PREVIEW = booleanPreferencesKey("hold_preview_enabled")
         private val KEY_AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
+        private val KEY_AI_DJ_COMMENTARY = stringPreferencesKey("ai_dj_commentary_mode")
+        private val KEY_AI_DJ_BLOCK_LEN = intPreferencesKey("ai_dj_block_length")
+        private val KEY_AI_DJ_AUTOMIX = booleanPreferencesKey("ai_dj_automix_enabled")
+        private val KEY_AI_DJ_PROVIDER = stringPreferencesKey("ai_dj_provider_mode")
+        private val KEY_AI_DJ_VOICE_NAME = stringPreferencesKey("ai_dj_voice_name")
+        private val KEY_AI_DJ_VOICE_SPEED = floatPreferencesKey("ai_dj_voice_speed")
+        private val KEY_AI_DJ_MODEL = stringPreferencesKey("ai_dj_custom_model")
+        private val KEY_AI_DJ_BASE_URL = stringPreferencesKey("ai_dj_custom_base_url")
 
         private val KEY_THEME_PRESET_ID = stringPreferencesKey("theme_preset_id")
         private val KEY_ACCENT_MODE = stringPreferencesKey("accent_mode")

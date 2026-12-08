@@ -86,9 +86,11 @@ import app.shadetube.android.core.SafeFormat
 import app.shadetube.android.model.Track
 import app.shadetube.android.model.bestUrl
 import app.shadetube.android.playback.ShadeTubePlaybackService
+import app.shadetube.android.smart.DjSteerAction
 import app.shadetube.android.spotify.SessionState
 import app.shadetube.android.ui.components.AccountSwitcherBottomSheet
 import app.shadetube.android.ui.components.AddToPlaylistBottomSheet
+import app.shadetube.android.ui.components.AiDjLiveSheet
 import app.shadetube.android.ui.components.LocalPreviewCallbacks
 import app.shadetube.android.ui.components.LocalTrackFailureCallbacks
 import app.shadetube.android.ui.components.MatchPickerBottomSheet
@@ -340,6 +342,7 @@ private fun ShadeTubeRoot(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val playbackState by container.playbackController.uiState.collectAsState()
+    val djState by container.playbackController.djState.collectAsState()
     val previewState by container.playbackController.previewState.collectAsState()
     val appSettings by container.settings.settings.collectAsState()
     val availableDevices by container.deviceMonitor.availableDevices.collectAsState()
@@ -357,11 +360,14 @@ private fun ShadeTubeRoot(
     var createPlaylistForTrack by remember { mutableStateOf<Track?>(null) }
     var matchPickerTrack by remember { mutableStateOf<Track?>(null) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    var showAiDjSheet by remember { mutableStateOf(false) }
     var searchPrefill by remember { mutableStateOf("") }
     val diagnosticEntries by container.playbackController.diagnosticLog.entries.collectAsState()
 
     val addedToPlFmt = stringResource(R.string.added_to_playlist)
     val diagCopiedMsg = stringResource(R.string.playback_diag_copied)
+    val djSavedFmt = stringResource(R.string.ai_dj_saved_msg)
+    val djVoiceUnavailMsg = stringResource(R.string.ai_dj_voice_unavailable)
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -628,6 +634,12 @@ private fun ShadeTubeRoot(
                                     onPlayTrack = { track -> container.playbackController.playTracks(listOf(track), 0) },
                                     onOpenLogin = { navController.navigate(Routes.LOGIN) },
                                     onOpenAccountSwitcher = { showAccountSwitcher = true },
+                                    onOpenAiDj = {
+                                        if (!djState.active) {
+                                            container.playbackController.startAiDj()
+                                        }
+                                        showAiDjSheet = true
+                                    },
                                 )
                             }
                             composable(Routes.SEARCH) {
@@ -938,6 +950,11 @@ private fun ShadeTubeRoot(
                 onPickSourceForTrack = { t -> matchPickerTrack = t },
                 onDismissFailure = { container.playbackController.dismissActiveFailure() },
                 onOpenDiagnostics = { showDiagnosticsDialog = true },
+                djState = djState,
+                onOpenAiDj = { showAiDjSheet = true },
+                onDjNextVibe = { container.playbackController.steerAiDj(DjSteerAction.NEXT_VIBE) },
+                onDjSkipVoice = { container.playbackController.skipDjVoiceIntro() },
+                onDjDismissText = { container.playbackController.dismissDjIntroText() },
                 onEnterPip = onEnterPip,
                 isInPipMode = isInPipMode,
             )
@@ -1063,6 +1080,40 @@ private fun ShadeTubeRoot(
             },
             onClear = { container.playbackController.diagnosticLog.clear() },
             onDismiss = { showDiagnosticsDialog = false },
+        )
+    }
+
+    if (showAiDjSheet) {
+        AiDjLiveSheet(
+            djState = djState,
+            soundCloudEnabled = appSettings.soundCloudEnabled,
+            onStartOrSteer = { action, prompt, mode ->
+                container.playbackController.steerAiDj(
+                    action = action,
+                    customPrompt = prompt,
+                    sourceModeOverride = mode,
+                )
+            },
+            onSetCommentaryMode = { mode ->
+                scope.launch { container.settings.setAiDjCommentaryMode(mode) }
+            },
+            onSkipVoice = { container.playbackController.skipDjVoiceIntro() },
+            onSavePlaylist = {
+                scope.launch {
+                    container.playbackController.saveAiDjSetAsPlaylist()
+                        .onSuccess { summary ->
+                            snackbarHostState.showSnackbar(SafeFormat.format(djSavedFmt, summary))
+                        }
+                        .onFailure { err ->
+                            snackbarHostState.showSnackbar(err.message ?: "Failed to save DJ set")
+                        }
+                }
+            },
+            onStopDj = { container.playbackController.stopAiDj() },
+            onVoiceUnavailable = {
+                scope.launch { snackbarHostState.showSnackbar(djVoiceUnavailMsg) }
+            },
+            onDismiss = { showAiDjSheet = false },
         )
     }
 }

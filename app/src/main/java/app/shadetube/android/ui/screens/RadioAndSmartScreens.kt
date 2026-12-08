@@ -68,6 +68,7 @@ import app.shadetube.android.model.Track
 import app.shadetube.android.smart.AiFilterMode
 import app.shadetube.android.smart.CustomRadioStation
 import app.shadetube.android.smart.DjSourceMode
+import app.shadetube.android.smart.DjSteerAction
 import app.shadetube.android.smart.PlaylistImportExport
 import app.shadetube.android.smart.RadioAndStationsRepository
 import app.shadetube.android.smart.RadioSeed
@@ -114,6 +115,7 @@ fun RadioAndSmartScreen(
     val snoozed by container.contentFilters.observeSnoozed(accountId).collectAsState(initial = emptyList())
     val ruleLists by container.contentFilters.observeRuleLists(accountId).collectAsState(initial = emptyList())
     val playbackState by container.playbackController.uiState.collectAsState()
+    val djState by container.playbackController.djState.collectAsState()
     val appSettings by container.settings.settings.collectAsState()
 
     var tab by rememberSaveable { mutableStateOf(RadioTab.INTERNET_RADIO) }
@@ -270,7 +272,7 @@ fun RadioAndSmartScreen(
                                     }
                                 }
                                 Button(
-                                    enabled = !playbackState.isLoadingRadio,
+                                    enabled = !playbackState.isLoadingRadio && !djState.isLoadingBlock,
                                     onClick = {
                                         container.playbackController.startAiDj(
                                             vibePrompt = djPrompt,
@@ -279,11 +281,40 @@ fun RadioAndSmartScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    if (playbackState.isLoadingRadio) {
+                                    if (playbackState.isLoadingRadio || djState.isLoadingBlock) {
                                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                         Spacer(Modifier.width(8.dp))
                                     }
                                     Text(stringResource(R.string.ai_dj_start))
+                                }
+                                if (djState.active) {
+                                    djState.currentBlock?.let { blk ->
+                                        Text(
+                                            text = "${blk.title} • ${blk.introLine}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            enabled = !djState.isLoadingBlock,
+                                            onClick = { container.playbackController.steerAiDj(DjSteerAction.NEXT_VIBE) },
+                                        ) { Text(stringResource(R.string.ai_dj_steer_next_vibe)) }
+                                        OutlinedButton(
+                                            enabled = !djState.isLoadingBlock,
+                                            onClick = { container.playbackController.steerAiDj(DjSteerAction.MORE_LIKE_THIS) },
+                                        ) { Text(stringResource(R.string.ai_dj_steer_more_like)) }
+                                        OutlinedButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    container.playbackController.saveAiDjSetAsPlaylist()
+                                                        .onSuccess { snackbarHostState.showSnackbar("Saved DJ set: $it") }
+                                                }
+                                            },
+                                        ) { Text(stringResource(R.string.ai_dj_save_playlist)) }
+                                    }
                                 }
                             }
                         }

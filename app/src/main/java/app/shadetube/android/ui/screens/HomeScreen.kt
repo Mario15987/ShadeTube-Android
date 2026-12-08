@@ -20,8 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -90,12 +93,14 @@ fun HomeScreen(
     onPlayTrack: (Track) -> Unit,
     onOpenLogin: () -> Unit,
     onOpenAccountSwitcher: () -> Unit,
+    onOpenAiDj: () -> Unit = {},
 ) {
     val sessionState by container.spotifySession.state.collectAsState()
     val accounts by container.spotifySession.accounts.collectAsState()
     val activeAccountId by container.spotifySession.activeAccountId.collectAsState()
     val settings by container.settings.settings.collectAsState()
     val homeLayout by container.homeLayout.layout.collectAsState()
+    val djState by container.playbackController.djState.collectAsState()
     val scope = rememberCoroutineScope()
 
     var shelves by remember { mutableStateOf<List<Shelf>>(emptyList()) }
@@ -234,7 +239,61 @@ fun HomeScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
+                // Spotify-style AI DJ quick launch / live broadcast bar
+                Surface(
+                    onClick = onOpenAiDj,
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (djState.active) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (djState.isSpeaking) Icons.Rounded.GraphicEq else Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (djState.active) stringResource(R.string.ai_dj_on_air) else stringResource(R.string.ai_dj_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (djState.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = djState.currentBlock?.title ?: stringResource(R.string.ai_dj_home_cta),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        if (djState.active) {
+                            IconButton(
+                                onClick = {
+                                    container.playbackController.steerAiDj(app.shadetube.android.smart.DjSteerAction.NEXT_VIBE)
+                                },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipNext,
+                                    contentDescription = stringResource(R.string.ai_dj_steer_next_vibe),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
             }
 
             if (activeSource == ActiveCatalogSource.YTMUSIC && moods.isNotEmpty()) {

@@ -25,6 +25,7 @@ import app.shadetube.android.offline.OfflineSyncManager
 import app.shadetube.android.offline.PodcastRepository
 import app.shadetube.android.recognize.ShazamRecognizer
 import app.shadetube.android.smart.AiDjEngine
+import app.shadetube.android.smart.AiDjVoiceHost
 import app.shadetube.android.smart.ContentFilterManager
 import app.shadetube.android.smart.QueueManager
 import app.shadetube.android.smart.RadioAndStationsRepository
@@ -143,7 +144,16 @@ class AppContainer(context: Context) {
     val contentFilters = ContentFilterManager(context, http, database.filterDao(), database.ruleListDao())
     val radioEngine = RadioEngine(catalog, spotifySession, contentFilters)
     val statsRepo = ListeningStatsRepository(context, http, database.listeningPlayDao())
-    val aiDj = AiDjEngine(catalog, radioEngine, statsRepo, contentFilters)
+    val aiDj = AiDjEngine(
+        catalog = catalog,
+        radioEngine = radioEngine,
+        statsRepo = statsRepo,
+        contentFilters = contentFilters,
+        bpmKeyDao = database.bpmKeyDao(),
+        http = http,
+        secureStore = secureStore,
+    )
+    val aiDjVoiceHost = AiDjVoiceHost(context, serviceBridge)
     val scrobbler = ScrobbleAndDiscordManager(http, secureStore)
     val listenTogether = ListenTogetherManager(http)
     val castEngine = CastEngine(http)
@@ -171,6 +181,7 @@ class AppContainer(context: Context) {
         queueManager = queueManager,
         radioEngine = radioEngine,
         aiDj = aiDj,
+        djVoiceHost = aiDjVoiceHost,
         spotifySession = spotifySession,
     )
     val webRemote = WebRemoteServer(context, playbackController)

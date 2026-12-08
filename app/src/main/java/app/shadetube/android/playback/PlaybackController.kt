@@ -17,8 +17,12 @@ import app.shadetube.android.audio.DspSettingsSnapshot
 import app.shadetube.android.audio.LoudnessCalculator
 import app.shadetube.android.audio.PeqProfile
 import app.shadetube.android.catalog.CatalogRepository
+import app.shadetube.android.core.AiDjCommentaryMode
+import app.shadetube.android.core.AppLanguage
+import app.shadetube.android.core.LocaleSafety
 import app.shadetube.android.core.SettingsRepository
 import app.shadetube.android.core.SoundCloudUnavailableMode
+import app.shadetube.android.audio.TransitionMode
 import app.shadetube.android.db.LocalTrackEntity
 import app.shadetube.android.db.PodcastEpisodeEntity
 import app.shadetube.android.model.CardItem
@@ -28,10 +32,15 @@ import app.shadetube.android.model.bestUrl
 import app.shadetube.android.offline.LocalLibraryScanner
 import app.shadetube.android.offline.PodcastRepository
 import app.shadetube.android.smart.AiDjEngine
+import app.shadetube.android.smart.AiDjVoiceHost
 import app.shadetube.android.smart.ContentFilterManager
+import app.shadetube.android.smart.DjBlock
+import app.shadetube.android.smart.DjLiveState
 import app.shadetube.android.smart.DjSourceMode
+import app.shadetube.android.smart.DjSteerAction
 import app.shadetube.android.smart.PlaybackRadioSeed
 import app.shadetube.android.smart.PlaybackRadioSeedKind
+import app.shadetube.android.smart.PlaylistImportExport
 import app.shadetube.android.smart.QueueManager
 import app.shadetube.android.smart.RadioEngine
 import app.shadetube.android.smart.RadioPolicy
@@ -109,6 +118,7 @@ class PlaybackController(
     private val queueManager: QueueManager,
     private val radioEngine: RadioEngine,
     private val aiDj: AiDjEngine,
+    private val djVoiceHost: AiDjVoiceHost,
     private val spotifySession: SpotifySession,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -122,6 +132,9 @@ class PlaybackController(
     val previewState: StateFlow<PreviewUiState> = previewPlayer.state
     val diagnosticLog = PlaybackDiagnosticLog(context)
 
+    private val _djState = MutableStateFlow(DjLiveState())
+    val djState: StateFlow<DjLiveState> = _djState.asStateFlow()
+
     private val circuitBreaker = PlaybackCircuitBreaker()
     private var failureSeq: Long = 0L
 
@@ -133,6 +146,12 @@ class PlaybackController(
     private var radioJob: Job? = null
     private var autoplayJob: Job? = null
     private var autoSkipJob: Job? = null
+    private var djPreloadJob: Job? = null
+    private val djBlocksByStartTrackId = LinkedHashMap<String, DjBlock>()
+    private val djPlayedTrackIds = LinkedHashSet<String>()
+    private var djBlockCounter: Int = 0
+    private var djPreloadInFlight: Boolean = false
+    private var djSavedTransitionMode: TransitionMode? = null
     private var queueGeneration: Long = 0L
     private var autoplayInFlight: Boolean = false
     private val autoplayTriedSeeds = LinkedHashSet<String>()
@@ -161,8 +180,25 @@ class PlaybackController(
         observeResolvedMeta()
         observeDspAndPlaybackSettings()
         observeServiceBridge()
+        observeDjVoiceAndSettings()
         bindDeviceWatcher()
         bindListenTogether()
+    }
+
+    private fun observeDjVoiceAndSettings() {
+        scope.launch {
+            djVoiceHost.isSpeaking.collect { speaking ->
+                _djState.update { it.copy(isSpeaking = speaking) }
+            }
+        }
+        scope.launch {
+            settingsRepo.settings.collect { s ->
+                _djState.update { it.copy(commentaryMode = s.aiDjCommentaryMode) }
+                if (s.aiDjCommentaryMode != AiDjCommentaryMode.VOICE_AND_TEXT && djVoiceHost.isSpeaking.value) {
+                    djVoiceHost.stop()
+                }
+            }
+        }
     }
 
     private fun bindListenTogether() {
@@ -341,7 +377,11 @@ class PlaybackController(
                         _uiState.update { s -> s.copy(isCached = audioCache.isTrackCached(cur.id)) }
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
-                    checkAutoplayRefill(mc, playbackEnded = true)
+                    if (_djState.value.active) {
+                        preloadNextDjBlock(mc, playImmediatelyIfEnded = true)
+                    } else {
+                        checkAutoplayRefill(mc, playbackEnded = true)
+                    }
                 }
             }
 
@@ -690,6 +730,7 @@ class PlaybackController(
         val safeIdx = startIndex.coerceIn(0, episodes.lastIndex)
         val tracks = episodes.map { PodcastRepository.toTrack(it, showTitle) }
         val resumeMs = episodes[safeIdx].positionMs.coerceAtLeast(0L)
+        deactivateAiDjSession()
         stopPreview()
         deviceMonitor.clearPendingReconnect()
         bumpQueueGeneration(radioLabel = null)
@@ -783,8 +824,13 @@ class PlaybackController(
                 }
                 return@launch
             }
-            // Proactive Autoplay refill when <= 1 track remains in queue
-            checkAutoplayRefill(mc, playbackEnded = false)
+            // AI DJ continuous block tracking & seamless preloading
+            if (_djState.value.active) {
+                handleDjTrackTransition(mc, cur)
+            } else {
+                // Proactive Autoplay refill when <= 1 track remains in queue
+                checkAutoplayRefill(mc, playbackEnded = false)
+            }
         }
     }
 
@@ -856,6 +902,7 @@ class PlaybackController(
     }
 
     private fun checkAutoplayRefill(mc: MediaController, playbackEnded: Boolean) {
+        if (_djState.value.active) return
         val state = _uiState.value
         val curTrack = state.currentTrack
         val shouldTrigger = RadioPolicy.shouldTriggerAutoplay(
@@ -964,46 +1011,104 @@ class PlaybackController(
     ) {
         val mc = controller ?: return
         radioJob?.cancel()
+        djPreloadJob?.cancel()
+        djVoiceHost.stop()
         val accId = spotifySession.activeAccountId.value
         val s = settingsRepo.settings.value
         val curQueue = _uiState.value.queue
+        val curTrack = _uiState.value.currentTrack
+        val isRu = isRussianUi(s.appLanguage)
+
         _uiState.update { it.copy(isLoadingRadio = true, errorMessage = null) }
+        _djState.update {
+            it.copy(
+                isLoadingBlock = true,
+                sourceMode = sourceMode,
+                activePrompt = vibePrompt.trim(),
+                commentaryMode = s.aiDjCommentaryMode,
+            )
+        }
 
         radioJob = scope.launch {
             try {
-                val res = aiDj.buildDjSet(
+                djBlocksByStartTrackId.clear()
+                djPlayedTrackIds.clear()
+                djBlockCounter = 1
+                djPreloadInFlight = false
+
+                val block = aiDj.buildNextBlock(
                     accountId = accId,
+                    blockIndex = djBlockCounter,
+                    blockHistory = emptyList(),
+                    currentTrack = curTrack,
                     currentQueue = curQueue,
+                    excludeTrackIds = emptySet(),
+                    energyLevel = 0.55,
+                    steerAction = if (vibePrompt.isNotBlank()) DjSteerAction.CUSTOM_PROMPT else null,
                     vibePrompt = vibePrompt,
                     sourceMode = sourceMode,
                     soundCloudEnabled = s.soundCloudEnabled,
                     privateSession = s.privateSession,
-                    limit = 30,
+                    blockLength = s.aiDjBlockLength,
+                    isRussian = isRu,
+                    providerMode = s.aiDjProviderMode,
+                    customModel = s.aiDjCustomModel,
+                    customBaseUrl = s.aiDjCustomBaseUrl,
                 )
-                if (res.tracks.isEmpty()) {
-                    _uiState.update { it.copy(isLoadingRadio = false, radioNotice = "empty:${res.title}") }
+                if (block.tracks.isEmpty()) {
+                    _uiState.update { it.copy(isLoadingRadio = false, radioNotice = "empty:AI DJ") }
+                    _djState.update { it.copy(isLoadingBlock = false) }
                     return@launch
                 }
+
+                // Smoothly enable AutoMix for DJ sets when configured (restored on exit)
+                if (s.aiDjAutoMixEnabled && s.transitionMode == TransitionMode.GAPLESS) {
+                    djSavedTransitionMode = s.transitionMode
+                    settingsRepo.setTransitionMode(TransitionMode.AUTOMIX)
+                }
+
                 cancelPendingAutoSkip()
                 circuitBreaker.reset()
                 stopPreview()
                 deviceMonitor.clearPendingReconnect()
-                bumpQueueGeneration(radioLabel = res.title)
-                trackRegistry.registerAll(res.tracks)
+                bumpQueueGeneration(radioLabel = "AI DJ • ${block.title}")
+
+                djBlocksByStartTrackId[block.startTrackId] = block
+                block.tracks.forEach { djPlayedTrackIds.add(it.id) }
+                trackRegistry.registerAll(block.tracks)
+                previousActiveTrack = block.tracks.first()
+                pendingExplicitTrackId = block.tracks.first().id
                 mc.shuffleModeEnabled = false
-                mc.setMediaItems(res.tracks.map(::toMediaItem), 0, 0L)
+                mc.repeatMode = Player.REPEAT_MODE_OFF
+                mc.setMediaItems(block.tracks.map(::toMediaItem), 0, 0L)
                 applyPlaybackSpeed(mc, s.playbackSpeed)
                 mc.prepare()
                 mc.play()
                 syncFromController(mc)
                 saveSession()
+
+                _djState.value = DjLiveState(
+                    active = true,
+                    isLoadingBlock = false,
+                    isSpeaking = djVoiceHost.isSpeaking.value,
+                    currentBlock = block,
+                    upcomingBlock = null,
+                    blockHistory = listOf(block),
+                    energyLevel = block.targetEnergy,
+                    activePrompt = vibePrompt.trim(),
+                    sourceMode = sourceMode,
+                    activeIntroText = if (s.aiDjCommentaryMode != AiDjCommentaryMode.MUSIC_ONLY) block.introLine else null,
+                    commentaryMode = s.aiDjCommentaryMode,
+                    sessionTracks = block.tracks,
+                )
                 _uiState.update {
                     it.copy(
                         isLoadingRadio = false,
-                        activeRadioLabel = res.title,
-                        radioNotice = "started:${res.title}:${res.tracks.size}",
+                        activeRadioLabel = "AI DJ • ${block.title}",
+                        radioNotice = "started:AI DJ • ${block.title}:${block.tracks.size}",
                     )
                 }
+                deliverDjCommentary(block, s, isRu)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -1011,8 +1116,320 @@ class PlaybackController(
                         errorMessage = e.message ?: "Failed to start AI DJ",
                     )
                 }
+                _djState.update { it.copy(isLoadingBlock = false) }
             }
         }
+    }
+
+    /**
+     * Live on-the-fly Spotify-style DJ steering:
+     * - NEXT_VIBE: switch immediately to a fresh contrasting musical block
+     * - MORE_LIKE_THIS: lock onto current track/artist vibe
+     * - ENERGY_UP / ENERGY_DOWN: dial session energy up or down
+     * - CUSTOM_PROMPT: steer by free-form text or voice request (e.g. "мрачное 125 BPM без вокала")
+     */
+    fun steerAiDj(
+        action: DjSteerAction,
+        customPrompt: String = "",
+        sourceModeOverride: DjSourceMode? = null,
+    ) {
+        val currentDj = _djState.value
+        val effectiveMode = sourceModeOverride ?: currentDj.sourceMode
+        if (!currentDj.active) {
+            startAiDj(
+                vibePrompt = if (action == DjSteerAction.CUSTOM_PROMPT) customPrompt else "",
+                sourceMode = effectiveMode,
+            )
+            return
+        }
+        val mc = controller ?: return
+        radioJob?.cancel()
+        djPreloadJob?.cancel()
+        djPreloadInFlight = false
+        djVoiceHost.stop()
+
+        val accId = spotifySession.activeAccountId.value
+        val s = settingsRepo.settings.value
+        val isRu = isRussianUi(s.appLanguage)
+        val curTrack = _uiState.value.currentTrack
+        val curQueue = _uiState.value.queue
+        val promptToUse = if (action == DjSteerAction.CUSTOM_PROMPT) customPrompt.trim() else ""
+
+        _djState.update {
+            it.copy(
+                isLoadingBlock = true,
+                sourceMode = effectiveMode,
+                activePrompt = if (action == DjSteerAction.CUSTOM_PROMPT) promptToUse else "",
+            )
+        }
+
+        radioJob = scope.launch {
+            try {
+                djBlockCounter++
+                val block = aiDj.buildNextBlock(
+                    accountId = accId,
+                    blockIndex = djBlockCounter,
+                    blockHistory = currentDj.blockHistory.map { it.theme },
+                    currentTrack = curTrack,
+                    currentQueue = curQueue,
+                    excludeTrackIds = djPlayedTrackIds.toSet(),
+                    energyLevel = currentDj.energyLevel,
+                    steerAction = action,
+                    vibePrompt = promptToUse,
+                    sourceMode = effectiveMode,
+                    soundCloudEnabled = s.soundCloudEnabled,
+                    privateSession = s.privateSession,
+                    blockLength = s.aiDjBlockLength,
+                    isRussian = isRu,
+                    providerMode = s.aiDjProviderMode,
+                    customModel = s.aiDjCustomModel,
+                    customBaseUrl = s.aiDjCustomBaseUrl,
+                )
+                if (block.tracks.isEmpty()) {
+                    _djState.update { it.copy(isLoadingBlock = false) }
+                    _uiState.update { it.copy(radioNotice = "empty:AI DJ") }
+                    return@launch
+                }
+
+                cancelPendingAutoSkip()
+                circuitBreaker.reset()
+                djBlocksByStartTrackId[block.startTrackId] = block
+                block.tracks.forEach { djPlayedTrackIds.add(it.id) }
+                trackRegistry.registerAll(block.tracks)
+
+                // Replace upcoming queue items with the steered block and jump immediately into it
+                val curIdx = mc.currentMediaItemIndex.coerceIn(0, (mc.mediaItemCount - 1).coerceAtLeast(0))
+                if (mc.mediaItemCount > 0 && curIdx + 1 < mc.mediaItemCount) {
+                    mc.removeMediaItems(curIdx + 1, mc.mediaItemCount)
+                }
+                val insertAt = mc.mediaItemCount
+                mc.addMediaItems(block.tracks.map(::toMediaItem))
+                pendingExplicitTrackId = block.tracks.first().id
+                mc.seekTo(insertAt, 0L)
+                mc.prepare()
+                mc.play()
+                syncFromController(mc)
+                saveSession()
+
+                _djState.update { st ->
+                    val mergedSession = (st.sessionTracks + block.tracks).distinctBy { it.id }
+                    st.copy(
+                        active = true,
+                        isLoadingBlock = false,
+                        currentBlock = block,
+                        upcomingBlock = null,
+                        blockHistory = (st.blockHistory + block).takeLast(12),
+                        energyLevel = block.targetEnergy,
+                        activePrompt = promptToUse,
+                        sourceMode = effectiveMode,
+                        activeIntroText = if (s.aiDjCommentaryMode != AiDjCommentaryMode.MUSIC_ONLY) block.introLine else null,
+                        sessionTracks = mergedSession,
+                    )
+                }
+                _uiState.update { it.copy(activeRadioLabel = "AI DJ • ${block.title}") }
+                deliverDjCommentary(block, s, isRu)
+            } catch (e: Exception) {
+                _djState.update { it.copy(isLoadingBlock = false) }
+                _uiState.update { it.copy(errorMessage = e.message ?: "AI DJ error") }
+            }
+        }
+    }
+
+    private fun handleDjTrackTransition(mc: MediaController, cur: Track) {
+        djPlayedTrackIds.add(cur.id)
+        val enteringBlock = djBlocksByStartTrackId.remove(cur.id)
+        if (enteringBlock != null && enteringBlock.blockIndex != _djState.value.currentBlock?.blockIndex) {
+            val s = settingsRepo.settings.value
+            val isRu = isRussianUi(s.appLanguage)
+            _djState.update { st ->
+                st.copy(
+                    currentBlock = enteringBlock,
+                    upcomingBlock = if (st.upcomingBlock?.blockIndex == enteringBlock.blockIndex) null else st.upcomingBlock,
+                    blockHistory = (st.blockHistory + enteringBlock).distinctBy { it.blockIndex }.takeLast(12),
+                    energyLevel = enteringBlock.targetEnergy,
+                    activeIntroText = if (s.aiDjCommentaryMode != AiDjCommentaryMode.MUSIC_ONLY) enteringBlock.introLine else null,
+                )
+            }
+            _uiState.update { it.copy(activeRadioLabel = "AI DJ • ${enteringBlock.title}") }
+            deliverDjCommentary(enteringBlock, s, isRu)
+        }
+
+        // Proactively build & append the next contrasting block when <= 1 track remains
+        val remaining = (mc.mediaItemCount - 1) - mc.currentMediaItemIndex
+        if (remaining <= 1) {
+            preloadNextDjBlock(mc, playImmediatelyIfEnded = false)
+        }
+    }
+
+    private fun preloadNextDjBlock(mc: MediaController, playImmediatelyIfEnded: Boolean) {
+        val currentDj = _djState.value
+        if (!currentDj.active || djPreloadInFlight) return
+        val gen = queueGeneration
+        val accId = spotifySession.activeAccountId.value
+        val s = settingsRepo.settings.value
+        val isRu = isRussianUi(s.appLanguage)
+        val curTrack = _uiState.value.currentTrack
+        val curQueue = _uiState.value.queue
+        djPreloadInFlight = true
+
+        djPreloadJob = scope.launch {
+            try {
+                djBlockCounter++
+                val nextBlock = aiDj.buildNextBlock(
+                    accountId = accId,
+                    blockIndex = djBlockCounter,
+                    blockHistory = currentDj.blockHistory.map { it.theme },
+                    currentTrack = curTrack,
+                    currentQueue = curQueue,
+                    excludeTrackIds = djPlayedTrackIds.toSet(),
+                    energyLevel = currentDj.energyLevel,
+                    steerAction = null,
+                    vibePrompt = "",
+                    sourceMode = currentDj.sourceMode,
+                    soundCloudEnabled = s.soundCloudEnabled,
+                    privateSession = s.privateSession,
+                    blockLength = s.aiDjBlockLength,
+                    isRussian = isRu,
+                    providerMode = s.aiDjProviderMode,
+                    customModel = s.aiDjCustomModel,
+                    customBaseUrl = s.aiDjCustomBaseUrl,
+                )
+                if (gen != queueGeneration || !_djState.value.active || nextBlock.tracks.isEmpty()) return@launch
+
+                val liveIds = (0 until mc.mediaItemCount).map { mc.getMediaItemAt(it).mediaId }.toSet()
+                val freshTracks = nextBlock.tracks.filter { it.id !in liveIds }
+                if (freshTracks.isEmpty()) return@launch
+
+                val normalizedBlock = nextBlock.copy(
+                    tracks = freshTracks,
+                    startTrackId = freshTracks.first().id,
+                )
+                val insertStart = mc.mediaItemCount
+                djBlocksByStartTrackId[normalizedBlock.startTrackId] = normalizedBlock
+                freshTracks.forEach { djPlayedTrackIds.add(it.id) }
+                trackRegistry.registerAll(freshTracks)
+                mc.addMediaItems(freshTracks.map(::toMediaItem))
+                syncFromController(mc)
+                saveSession()
+
+                _djState.update { st ->
+                    st.copy(
+                        upcomingBlock = normalizedBlock,
+                        sessionTracks = (st.sessionTracks + freshTracks).distinctBy { it.id },
+                    )
+                }
+
+                if (playImmediatelyIfEnded || mc.playbackState == Player.STATE_ENDED) {
+                    mc.seekTo(insertStart, 0L)
+                    mc.prepare()
+                    mc.play()
+                }
+            } finally {
+                if (gen == queueGeneration) {
+                    djPreloadInFlight = false
+                }
+            }
+        }
+    }
+
+    private fun deliverDjCommentary(block: DjBlock, settings: app.shadetube.android.core.AppSettings, isRu: Boolean) {
+        when (settings.aiDjCommentaryMode) {
+            AiDjCommentaryMode.MUSIC_ONLY -> {
+                djVoiceHost.stop()
+                _djState.update { it.copy(activeIntroText = null) }
+            }
+            AiDjCommentaryMode.TEXT_ONLY -> {
+                djVoiceHost.stop()
+                _djState.update { it.copy(activeIntroText = block.introLine) }
+            }
+            AiDjCommentaryMode.VOICE_AND_TEXT -> {
+                _djState.update { it.copy(activeIntroText = block.introLine) }
+                djVoiceHost.speak(
+                    text = block.introLine,
+                    isRussian = isRu,
+                    preferredVoiceName = settings.aiDjVoiceName,
+                    speechRate = settings.aiDjVoiceSpeed,
+                )
+            }
+        }
+    }
+
+    fun skipDjVoiceIntro() {
+        djVoiceHost.stop()
+    }
+
+    fun dismissDjIntroText() {
+        djVoiceHost.stop()
+        _djState.update { it.copy(activeIntroText = null) }
+    }
+
+    fun stopAiDj() {
+        deactivateAiDjSession()
+    }
+
+    /**
+     * Saves the current AI DJ broadcast tracks as a Spotify playlist (if signed in and Spotify tracks exist)
+     * and/or a persistent Named Queue + M3U8 backup so multi-source sets are always saved reliably.
+     */
+    suspend fun saveAiDjSetAsPlaylist(customName: String = ""): Result<String> {
+        val st = _djState.value
+        val tracks = st.sessionTracks.ifEmpty { _uiState.value.queue }.distinctBy { it.id }
+        if (tracks.isEmpty()) return Result.failure(IllegalStateException("No tracks in DJ set"))
+
+        val finalName = customName.trim().ifEmpty {
+            val blockPart = st.currentBlock?.title?.takeIf { it.isNotBlank() } ?: "Mix"
+            "AI DJ • $blockPart"
+        }
+
+        val spotifyUris = tracks.map { it.id }.filter { it.startsWith("spotify:track:") }
+        val savedSpotify = if (spotifySession.isSignedIn && spotifyUris.isNotEmpty()) {
+            spotifySession.createPlaylist(
+                name = finalName,
+                description = "Saved from ShadeTube AI DJ (${tracks.size} tracks)",
+                initialTrackUris = spotifyUris,
+            ).isSuccess
+        } else false
+
+        // Always save full multi-source snapshot to Named Queues (if slot available) + local .m3u8
+        queueManager.createQueue(finalName, SavedQueueSnapshot(tracks = tracks))
+        runCatching {
+            val dir = File(context.filesDir, "dj_sets").apply { mkdirs() }
+            val safeFile = finalName.replace(Regex("""[^\p{L}\p{N}_\- ]"""), "_").take(48).trim()
+            File(dir, "${safeFile.ifEmpty { "ai_dj_set" }}.m3u8").writeText(
+                PlaylistImportExport.exportM3u8(finalName, tracks),
+            )
+        }
+
+        val summary = if (savedSpotify) {
+            "$finalName (${spotifyUris.size} Spotify / ${tracks.size} total)"
+        } else {
+            "$finalName (${tracks.size})"
+        }
+        return Result.success(summary)
+    }
+
+    private fun deactivateAiDjSession() {
+        djPreloadJob?.cancel()
+        djPreloadJob = null
+        djPreloadInFlight = false
+        djVoiceHost.stop()
+        djBlocksByStartTrackId.clear()
+        val savedMode = djSavedTransitionMode
+        if (savedMode != null) {
+            djSavedTransitionMode = null
+            scope.launch { settingsRepo.setTransitionMode(savedMode) }
+        }
+        if (_djState.value.active || _djState.value.isLoadingBlock) {
+            _djState.value = DjLiveState(commentaryMode = settingsRepo.settings.value.aiDjCommentaryMode)
+            if (_uiState.value.activeRadioLabel?.startsWith("AI DJ") == true) {
+                _uiState.update { it.copy(activeRadioLabel = null) }
+            }
+        }
+    }
+
+    private fun isRussianUi(lang: AppLanguage): Boolean {
+        val loc = LocaleSafety.resolveTargetLocale(lang)
+        return loc.language.equals("ru", ignoreCase = true)
     }
 
     private fun launchRadio(seed: PlaybackRadioSeed) {
@@ -1041,6 +1458,7 @@ class PlaybackController(
                     return@launch
                 }
 
+                deactivateAiDjSession()
                 stopPreview()
                 deviceMonitor.clearPendingReconnect()
                 bumpQueueGeneration(radioLabel = label)
@@ -1154,6 +1572,7 @@ class PlaybackController(
             )
             val targetSnap = queueManager.switchQueue(targetQueueId, currentSnap) ?: return@launch
             val mc = controller ?: return@launch
+            deactivateAiDjSession()
             bumpQueueGeneration(radioLabel = null)
             if (targetSnap.tracks.isEmpty()) {
                 mc.clearMediaItems()
@@ -1196,6 +1615,7 @@ class PlaybackController(
     // --- Transport & Queue Controls ---
 
     fun playTracks(tracks: List<Track>, startIndex: Int = 0, shuffle: Boolean = false) {
+        deactivateAiDjSession()
         cancelPendingAutoSkip()
         circuitBreaker.reset()
         val allowScFallback = settingsRepo.settings.value.soundCloudUnavailableMode == SoundCloudUnavailableMode.FALLBACK_YOUTUBE
@@ -1338,6 +1758,7 @@ class PlaybackController(
         val mc = controller ?: return
         deviceMonitor.clearPendingReconnect()
         if (mc.isPlaying) {
+            djVoiceHost.stop()
             mc.pause()
         } else {
             circuitBreaker.reset()

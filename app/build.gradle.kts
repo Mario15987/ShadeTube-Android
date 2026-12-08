@@ -28,8 +28,8 @@ android {
         applicationId = "app.shadetube.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 163
-        versionName = "0.16.3"
+        versionCode = 164
+        versionName = "0.16.4"
     }
 
     signingConfigs {

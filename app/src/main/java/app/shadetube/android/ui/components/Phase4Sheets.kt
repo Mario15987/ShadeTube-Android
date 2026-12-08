@@ -104,7 +104,7 @@ fun InlineVideoPlayerBox(
     qualityCap: VideoQualityCap,
     onSelectQuality: (VideoQualityCap) -> Unit,
     onEnterPip: () -> Unit,
-    modifier: Modifier = Modifier,
+    modifier: Modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
 ) {
     val context = LocalContext.current
     val videoPlayer = remember {
@@ -151,8 +151,6 @@ fun InlineVideoPlayerBox(
 
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(14.dp))
             .background(Color.Black),
         contentAlignment = Alignment.Center,

@@ -197,7 +197,7 @@
     <string name="cache_used">%1$s used</string>
     <string name="cache_cleared">Cache cleared</string>
     <string name="settings_about">About</string>
-    <string name="settings_version">ShadeTube Android v0.16.3 (BSD-4-Clause)</string>
+    <string name="settings_version">ShadeTube Android v0.16.4 (BSD-4-Clause)</string>
     <string name="settings_github">Upstream project on GitHub</string>
 
     <!-- Phase 2: Audio Engine, DSP, AutoEq & Smart Playback -->
@@ -484,4 +484,46 @@
     <string name="playback_diag_clear">Clear</string>
     <string name="track_source_error_badge">Error</string>
     <string name="track_pick_source_cd">Choose another source</string>
+
+    <!-- AI DJ interactive host -->
+    <string name="ai_dj_on_air">AI DJ ON AIR</string>
+    <string name="ai_dj_speaking">DJ SPEAKING</string>
+    <string name="ai_dj_btn_short">DJ</string>
+    <string name="ai_dj_home_cta">Launch interactive AI DJ</string>
+    <string name="ai_dj_steer_next_vibe">Switch vibe / next block</string>
+    <string name="ai_dj_steer_more_like">More like this</string>
+    <string name="ai_dj_steer_energy_up">Energy up</string>
+    <string name="ai_dj_steer_energy_down">Energy down</string>
+    <string name="ai_dj_prompt_example">Try: dark 125 BPM no vocals…</string>
+    <string name="ai_dj_send_prompt">Apply</string>
+    <string name="ai_dj_voice_input_cd">Voice request</string>
+    <string name="ai_dj_voice_unavailable">Voice input is unavailable on this device</string>
+    <string name="ai_dj_skip_intro">Skip voice</string>
+    <string name="ai_dj_stop">End DJ</string>
+    <string name="ai_dj_save_playlist">Save set as playlist</string>
+    <string name="ai_dj_saved_msg">DJ set saved: %1$s</string>
+    <string name="ai_dj_block_label">Block #%1$s • %2$s</string>
+    <string name="ai_dj_up_next_block">Up next: %1$s</string>
+    <string name="ai_dj_settings_title">AI DJ</string>
+    <string name="ai_dj_commentary_mode">Host commentary</string>
+    <string name="ai_dj_mode_voice_text">Voice + text</string>
+    <string name="ai_dj_mode_text_only">Text only</string>
+    <string name="ai_dj_mode_music_only">Music only</string>
+    <string name="ai_dj_block_freq">Block length (tracks per vibe)</string>
+    <string name="ai_dj_automix_toggle">AutoMix &amp; Smart Reorder in DJ</string>
+    <string name="ai_dj_automix_desc">Order tracks harmonically and blend smoothly between DJ tracks</string>
+    <string name="ai_dj_voice_speed">DJ voice speed</string>
+    <string name="ai_dj_voice_select">System TTS voice</string>
+    <string name="ai_dj_voice_default">System default</string>
+    <string name="ai_dj_test_voice">Test DJ voice</string>
+    <string name="ai_dj_provider_label">Curation &amp; script engine</string>
+    <string name="ai_dj_provider_local">Local (offline)</string>
+    <string name="ai_dj_provider_gemini">Gemini API</string>
+    <string name="ai_dj_provider_openai">OpenAI-compatible</string>
+    <string name="ai_dj_api_key_label">AI Provider API Key (Keystore)</string>
+    <string name="ai_dj_model_label">Model (optional)</string>
+    <string name="ai_dj_baseurl_label">Base URL (OpenAI-compatible)</string>
+    <string name="ai_dj_save_key">Save DJ config</string>
+    <string name="ai_dj_test_provider">Test provider</string>
+    <string name="ai_dj_config_saved">AI DJ configuration saved</string>
 </resources>

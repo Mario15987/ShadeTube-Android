@@ -2,24 +2,28 @@ package app.shadetube.android.ui.screens
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -29,9 +33,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Equalizer
@@ -80,9 +87,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -96,16 +100,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
@@ -118,7 +127,10 @@ import app.shadetube.android.model.formatDurationMs
 import app.shadetube.android.offline.ChapterMarker
 import app.shadetube.android.offline.PodcastRepository
 import app.shadetube.android.offline.TranscriptCue
+import app.shadetube.android.playback.OutputDeviceType
 import app.shadetube.android.playback.PlaybackUiState
+import app.shadetube.android.smart.DjLiveState
+import app.shadetube.android.ui.components.AiDjHostOverlayCard
 import app.shadetube.android.ui.components.ArtworkImage
 import app.shadetube.android.ui.components.PlaybackFailureBanner
 import app.shadetube.android.ui.theme.CoverGradientBackground
@@ -151,6 +163,11 @@ fun NowPlayingScreen(
     onPickSourceForTrack: (Track) -> Unit = { onWrongMatch() },
     onDismissFailure: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
+    djState: DjLiveState = DjLiveState(),
+    onOpenAiDj: () -> Unit = {},
+    onDjNextVibe: () -> Unit = {},
+    onDjSkipVoice: () -> Unit = {},
+    onDjDismissText: () -> Unit = {},
     onEnterPip: () -> Unit = {},
     isInPipMode: Boolean = false,
 ) {
@@ -304,6 +321,20 @@ fun NowPlayingScreen(
                         ),
                 )
             }
+            // Readability scrim keeping top header and lower metadata/controls legible over bright covers
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to bgBase.copy(alpha = 0.22f),
+                            0.32f to Color.Transparent,
+                            0.60f to bgBase.copy(alpha = 0.42f),
+                            0.84f to bgBase.copy(alpha = 0.78f),
+                            1.0f to bgBase.copy(alpha = 0.92f),
+                        ),
+                    ),
+            )
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -313,7 +344,7 @@ fun NowPlayingScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onDismiss) {
@@ -324,31 +355,46 @@ fun NowPlayingScreen(
                         )
                     }
                     Column(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        val headerTitle = if (
+                            activeDevice.type != OutputDeviceType.SPEAKER &&
+                            activeDevice.name.isNotBlank()
+                        ) {
+                            "${stringResource(R.string.now_playing_label).uppercase()} • ${activeDevice.name}"
+                        } else {
+                            stringResource(R.string.now_playing_label).uppercase()
+                        }
                         Text(
-                            text = stringResource(R.string.now_playing_label).uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
+                            text = headerTitle,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                letterSpacing = 0.5.sp,
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
                         )
-                        val badge = buildQualityBadge(state, activeDevice.name, stringResource(R.string.cached_badge))
-                        if (badge.isNotEmpty()) {
-                            Spacer(Modifier.height(2.dp))
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f),
-                                shape = RoundedCornerShape(4.dp),
-                                modifier = Modifier.clickable(onClick = onOpenAudioStudio),
-                            ) {
-                                Text(
-                                    text = badge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
+                        val cachedLabel = stringResource(R.string.cached_badge)
+                        val badgeSpec = remember(
+                            state.liveFormat,
+                            state.streamInfo,
+                            state.currentMatch,
+                            track.id,
+                            state.isCached,
+                            cachedLabel,
+                        ) {
+                            buildQualityBadgeSpec(state, cachedLabel)
+                        }
+                        if (!badgeSpec.isEmpty) {
+                            Spacer(Modifier.height(3.dp))
+                            AudioQualityBadge(
+                                spec = badgeSpec,
+                                onClick = onOpenAudioStudio,
+                            )
                         }
                         if (state.activeTransitionLabel != null) {
                             Spacer(Modifier.height(2.dp))
@@ -356,6 +402,8 @@ fun NowPlayingScreen(
                                 text = state.activeTransitionLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.tertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -377,19 +425,31 @@ fun NowPlayingScreen(
                     )
                 }
 
+                if (djState.active || djState.isLoadingBlock) {
+                    AiDjHostOverlayCard(
+                        djState = djState,
+                        onOpenControls = onOpenAiDj,
+                        onNextVibe = onDjNextVibe,
+                        onSkipVoice = onDjSkipVoice,
+                        onDismissText = onDjDismissText,
+                    )
+                }
+
                 if (isLandscape) {
                     // Two-pane landscape layout
                     Row(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight(),
-                            verticalArrangement = Arrangement.SpaceBetween,
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Row(
@@ -437,6 +497,8 @@ fun NowPlayingScreen(
                                 onTogglePrivateSession = {
                                     scope.launch { container.settings.setPrivateSession(!settings.privateSession) }
                                 },
+                                djActive = djState.active,
+                                onOpenAiDj = onOpenAiDj,
                             )
                         }
 
@@ -446,20 +508,14 @@ fun NowPlayingScreen(
                                 .fillMaxHeight(),
                         ) {
                             val sideTab = if (activeTab == NowPlayingTab.QUEUE) NowPlayingTab.QUEUE else NowPlayingTab.LYRICS
-                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                SegmentedButton(
-                                    selected = sideTab == NowPlayingTab.LYRICS,
-                                    onClick = { activeTab = NowPlayingTab.LYRICS },
-                                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                                    label = { Text(stringResource(R.string.tab_lyrics)) },
-                                )
-                                SegmentedButton(
-                                    selected = sideTab == NowPlayingTab.QUEUE,
-                                    onClick = { activeTab = NowPlayingTab.QUEUE },
-                                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                                    label = { Text(stringResource(R.string.tab_queue)) },
-                                )
-                            }
+                            NowPlayingTabSwitcher(
+                                tabs = listOf(
+                                    NowPlayingTab.LYRICS to stringResource(R.string.tab_lyrics),
+                                    NowPlayingTab.QUEUE to stringResource(R.string.tab_queue),
+                                ),
+                                activeTab = sideTab,
+                                onSelectTab = { activeTab = it },
+                            )
                             Spacer(Modifier.height(8.dp))
                             if (sideTab == NowPlayingTab.LYRICS) {
                                 LyricsPane(
@@ -492,112 +548,178 @@ fun NowPlayingScreen(
                     }
                 } else {
                     // Portrait layout: Segmented switcher + content
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        val tabs = if (isPodcast) {
-                            listOf(
-                                NowPlayingTab.PLAYER to stringResource(R.string.tab_player),
-                                NowPlayingTab.CHAPTERS to stringResource(R.string.tab_chapters),
-                                NowPlayingTab.TRANSCRIPT to stringResource(R.string.tab_transcript),
-                                NowPlayingTab.QUEUE to stringResource(R.string.tab_queue),
-                            )
-                        } else {
-                            listOf(
-                                NowPlayingTab.PLAYER to stringResource(R.string.tab_player),
-                                NowPlayingTab.LYRICS to stringResource(R.string.tab_lyrics),
-                                NowPlayingTab.QUEUE to stringResource(R.string.tab_queue),
-                            )
-                        }
-                        tabs.forEachIndexed { idx, (tab, title) ->
-                            SegmentedButton(
-                                selected = activeTab == tab,
-                                onClick = { activeTab = tab },
-                                shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
-                                label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            )
-                        }
+                    val tabs = if (isPodcast) {
+                        listOf(
+                            NowPlayingTab.PLAYER to stringResource(R.string.tab_player),
+                            NowPlayingTab.CHAPTERS to stringResource(R.string.tab_chapters),
+                            NowPlayingTab.TRANSCRIPT to stringResource(R.string.tab_transcript),
+                            NowPlayingTab.QUEUE to stringResource(R.string.tab_queue),
+                        )
+                    } else {
+                        listOf(
+                            NowPlayingTab.PLAYER to stringResource(R.string.tab_player),
+                            NowPlayingTab.LYRICS to stringResource(R.string.tab_lyrics),
+                            NowPlayingTab.QUEUE to stringResource(R.string.tab_queue),
+                        )
                     }
+                    NowPlayingTabSwitcher(
+                        tabs = tabs,
+                        activeTab = activeTab,
+                        onSelectTab = { activeTab = it },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
 
                     when (activeTab) {
                         NowPlayingTab.PLAYER -> {
-                            Column(
+                            BoxWithConstraints(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.SpaceBetween,
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                                    .weight(1f)
+                                    .fillMaxWidth(),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                        .padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (videoModeEnabled && !isPodcast) {
-                                        InlineVideoPlayerBox(
-                                            container = container,
-                                            videoChoice = videoChoice,
-                                            loading = videoLoading,
-                                            audioPositionMs = state.positionMs,
-                                            isAudioPlaying = state.isPlaying,
-                                            playbackSpeed = state.playbackSpeed,
-                                            qualityCap = videoQuality,
-                                            onSelectQuality = { videoQuality = it },
-                                            onEnterPip = onEnterPip,
-                                        )
-                                    } else {
-                                        ArtworkImage(
-                                            url = artUrl,
-                                            contentDescription = track.name,
+                                val needsScroll = maxHeight < 410.dp
+                                val compactArtMax = minOf((maxWidth - 40.dp).coerceAtLeast(120.dp), 220.dp)
+                                if (needsScroll) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Box(
                                             modifier = Modifier
-                                                .widthIn(max = 360.dp)
                                                 .fillMaxWidth()
-                                                .aspectRatio(1f),
-                                            shape = RoundedCornerShape(14.dp),
+                                                .padding(vertical = 6.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            NowPlayingMediaSlot(
+                                                maxWidth = compactArtMax,
+                                                maxHeight = compactArtMax,
+                                                videoModeEnabled = videoModeEnabled,
+                                                isPodcast = isPodcast,
+                                                container = container,
+                                                videoChoice = videoChoice,
+                                                videoLoading = videoLoading,
+                                                state = state,
+                                                videoQuality = videoQuality,
+                                                onSelectQuality = { videoQuality = it },
+                                                onEnterPip = onEnterPip,
+                                                artUrl = artUrl,
+                                                trackName = track.name,
+                                            )
+                                        }
+                                        Spacer(Modifier.height(12.dp))
+                                        TrackMetadataBlock(
+                                            track = track,
+                                            isLiked = isLiked,
+                                            canLike = canLike,
+                                            onToggleLike = onToggleLike,
+                                            onOpenArtist = onOpenArtist,
+                                            modifier = Modifier.fillMaxWidth(),
                                         )
+                                        Spacer(Modifier.height(12.dp))
+                                        PlayerControlsSection(
+                                            state = state,
+                                            chapters = chapters,
+                                            privateSession = settings.privateSession,
+                                            hasActiveDsp = hasActiveDsp,
+                                            onSeekTo = onSeekTo,
+                                            onTogglePlay = onTogglePlay,
+                                            onSkipNext = onSkipNext,
+                                            onSkipPrev = onSkipPrev,
+                                            onToggleShuffle = onToggleShuffle,
+                                            onCycleRepeat = onCycleRepeat,
+                                            onOpenAudioStudio = onOpenAudioStudio,
+                                            onOpenOutputPicker = onOpenOutputPicker,
+                                            videoModeEnabled = videoModeEnabled,
+                                            onToggleVideo = if (!isPodcast) { { videoModeEnabled = !videoModeEnabled } } else null,
+                                            onOpenVisualizer = { showVisualizer = true },
+                                            onOpenCredits = { showCreditsSheet = true },
+                                            onCycleSpeed = {
+                                                val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
+                                                val nextIdx = (speeds.indexOfFirst { kotlin.math.abs(it - settings.playbackSpeed) < 0.05f } + 1) % speeds.size
+                                                scope.launch { container.settings.setPlaybackSpeed(speeds[nextIdx]) }
+                                            },
+                                            onTogglePrivateSession = {
+                                                scope.launch { container.settings.setPrivateSession(!settings.privateSession) }
+                                            },
+                                            djActive = djState.active,
+                                            onOpenAiDj = onOpenAiDj,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                    }
+                                } else {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        BoxWithConstraints(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                                .clipToBounds()
+                                                .padding(vertical = 6.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            NowPlayingMediaSlot(
+                                                maxWidth = maxWidth,
+                                                maxHeight = maxHeight,
+                                                videoModeEnabled = videoModeEnabled,
+                                                isPodcast = isPodcast,
+                                                container = container,
+                                                videoChoice = videoChoice,
+                                                videoLoading = videoLoading,
+                                                state = state,
+                                                videoQuality = videoQuality,
+                                                onSelectQuality = { videoQuality = it },
+                                                onEnterPip = onEnterPip,
+                                                artUrl = artUrl,
+                                                trackName = track.name,
+                                            )
+                                        }
+                                        Spacer(Modifier.height(10.dp))
+                                        TrackMetadataBlock(
+                                            track = track,
+                                            isLiked = isLiked,
+                                            canLike = canLike,
+                                            onToggleLike = onToggleLike,
+                                            onOpenArtist = onOpenArtist,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Spacer(Modifier.height(12.dp))
+                                        PlayerControlsSection(
+                                            state = state,
+                                            chapters = chapters,
+                                            privateSession = settings.privateSession,
+                                            hasActiveDsp = hasActiveDsp,
+                                            onSeekTo = onSeekTo,
+                                            onTogglePlay = onTogglePlay,
+                                            onSkipNext = onSkipNext,
+                                            onSkipPrev = onSkipPrev,
+                                            onToggleShuffle = onToggleShuffle,
+                                            onCycleRepeat = onCycleRepeat,
+                                            onOpenAudioStudio = onOpenAudioStudio,
+                                            onOpenOutputPicker = onOpenOutputPicker,
+                                            videoModeEnabled = videoModeEnabled,
+                                            onToggleVideo = if (!isPodcast) { { videoModeEnabled = !videoModeEnabled } } else null,
+                                            onOpenVisualizer = { showVisualizer = true },
+                                            onOpenCredits = { showCreditsSheet = true },
+                                            onCycleSpeed = {
+                                                val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
+                                                val nextIdx = (speeds.indexOfFirst { kotlin.math.abs(it - settings.playbackSpeed) < 0.05f } + 1) % speeds.size
+                                                scope.launch { container.settings.setPlaybackSpeed(speeds[nextIdx]) }
+                                            },
+                                            onTogglePrivateSession = {
+                                                scope.launch { container.settings.setPrivateSession(!settings.privateSession) }
+                                            },
+                                            djActive = djState.active,
+                                            onOpenAiDj = onOpenAiDj,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
                                     }
                                 }
-
-                                TrackMetadataBlock(
-                                    track = track,
-                                    isLiked = isLiked,
-                                    canLike = canLike,
-                                    onToggleLike = onToggleLike,
-                                    onOpenArtist = onOpenArtist,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Spacer(Modifier.height(14.dp))
-                                PlayerControlsSection(
-                                    state = state,
-                                    chapters = chapters,
-                                    privateSession = settings.privateSession,
-                                    hasActiveDsp = hasActiveDsp,
-                                    onSeekTo = onSeekTo,
-                                    onTogglePlay = onTogglePlay,
-                                    onSkipNext = onSkipNext,
-                                    onSkipPrev = onSkipPrev,
-                                    onToggleShuffle = onToggleShuffle,
-                                    onCycleRepeat = onCycleRepeat,
-                                    onOpenAudioStudio = onOpenAudioStudio,
-                                    onOpenOutputPicker = onOpenOutputPicker,
-                                    videoModeEnabled = videoModeEnabled,
-                                    onToggleVideo = if (!isPodcast) { { videoModeEnabled = !videoModeEnabled } } else null,
-                                    onOpenVisualizer = { showVisualizer = true },
-                                    onOpenCredits = { showCreditsSheet = true },
-                                    onCycleSpeed = {
-                                        val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
-                                        val nextIdx = (speeds.indexOfFirst { kotlin.math.abs(it - settings.playbackSpeed) < 0.05f } + 1) % speeds.size
-                                        scope.launch { container.settings.setPlaybackSpeed(speeds[nextIdx]) }
-                                    },
-                                    onTogglePrivateSession = {
-                                        scope.launch { container.settings.setPrivateSession(!settings.privateSession) }
-                                    },
-                                )
-                                Spacer(Modifier.height(8.dp))
                             }
                         }
                         NowPlayingTab.LYRICS -> {
@@ -615,7 +737,8 @@ fun NowPlayingScreen(
                                 onOpenShareCard = { showShareCard = true },
                                 onSeekTo = onSeekTo,
                                 modifier = Modifier
-                                    .fillMaxSize()
+                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .padding(horizontal = 20.dp),
                             )
                         }
@@ -624,7 +747,10 @@ fun NowPlayingScreen(
                                 chapters = chapters,
                                 positionMs = state.positionMs,
                                 onSeekTo = onSeekTo,
-                                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
                             )
                         }
                         NowPlayingTab.TRANSCRIPT -> {
@@ -632,7 +758,10 @@ fun NowPlayingScreen(
                                 cues = transcript,
                                 positionMs = state.positionMs,
                                 onSeekTo = onSeekTo,
-                                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
                             )
                         }
                         NowPlayingTab.QUEUE -> {
@@ -643,7 +772,9 @@ fun NowPlayingScreen(
                                 onJumpQueue = onJumpQueue,
                                 onRemoveQueue = onRemoveQueue,
                                 onPickSource = onPickSourceForTrack,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
                             )
                         }
                     }
@@ -713,6 +844,203 @@ fun NowPlayingScreen(
 }
 
 @Composable
+private fun NowPlayingTabSwitcher(
+    tabs: List<Pair<NowPlayingTab, String>>,
+    activeTab: NowPlayingTab,
+    onSelectTab: (NowPlayingTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { (tab, title) ->
+                val selected = activeTab == tab
+                Surface(
+                    onClick = { onSelectTab(tab) },
+                    shape = RoundedCornerShape(19.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+                    } else {
+                        Color.Transparent
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .heightIn(min = 38.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioQualityBadge(
+    spec: QualityBadgeSpec,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val badgeStyle = MaterialTheme.typography.labelSmall.copy(
+        fontSize = 10.5.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.2.sp,
+    )
+
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        val maxTextWidthPx = with(density) { (maxWidth - 18.dp).coerceAtLeast(60.dp).roundToPx() }
+        val resolvedLines = remember(spec, badgeStyle, maxTextWidthPx) {
+            val fullLine = spec.fullSingleLine()
+            val fullMeasured = textMeasurer.measure(
+                text = fullLine,
+                style = badgeStyle,
+                maxLines = 1,
+                softWrap = false,
+            )
+            if (fullMeasured.size.width <= maxTextWidthPx) {
+                listOf(fullLine)
+            } else {
+                val compactLine = spec.compactSingleLine()
+                val compactMeasured = textMeasurer.measure(
+                    text = compactLine,
+                    style = badgeStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                if (compactMeasured.size.width <= maxTextWidthPx) {
+                    listOf(compactLine)
+                } else {
+                    val (l1Full, l2Full) = spec.twoLineSplit(compactCodec = false)
+                    val l1Measured = textMeasurer.measure(
+                        text = l1Full,
+                        style = badgeStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    val (l1, l2) = if (l1Measured.size.width <= maxTextWidthPx) {
+                        l1Full to l2Full
+                    } else {
+                        spec.twoLineSplit(compactCodec = true)
+                    }
+                    listOf(l1, l2).filter { it.isNotEmpty() }
+                }
+            }
+        }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
+            shape = RoundedCornerShape(6.dp),
+            onClick = onClick,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                resolvedLines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = badgeStyle,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingMediaSlot(
+    maxWidth: Dp,
+    maxHeight: Dp,
+    videoModeEnabled: Boolean,
+    isPodcast: Boolean,
+    container: AppContainer,
+    videoChoice: VideoStreamChoice?,
+    videoLoading: Boolean,
+    state: PlaybackUiState,
+    videoQuality: VideoQualityCap,
+    onSelectQuality: (VideoQualityCap) -> Unit,
+    onEnterPip: () -> Unit,
+    artUrl: String?,
+    trackName: String,
+) {
+    if (videoModeEnabled && !isPodcast) {
+        val (targetW, targetH) = computeAspectFitSize(
+            maxWidthDp = maxWidth.value,
+            maxHeightDp = maxHeight.value,
+            aspectRatio = 16f / 9f,
+        )
+        InlineVideoPlayerBox(
+            container = container,
+            videoChoice = videoChoice,
+            loading = videoLoading,
+            audioPositionMs = state.positionMs,
+            isAudioPlaying = state.isPlaying,
+            playbackSpeed = state.playbackSpeed,
+            qualityCap = videoQuality,
+            onSelectQuality = onSelectQuality,
+            onEnterPip = onEnterPip,
+            modifier = Modifier.size(width = targetW.dp, height = targetH.dp),
+        )
+    } else {
+        val artSize = computeSquareArtworkSize(
+            maxWidthDp = maxWidth.value,
+            maxHeightDp = maxHeight.value,
+            capDp = 360f,
+        ).dp
+        ArtworkImage(
+            url = artUrl,
+            contentDescription = trackName,
+            modifier = Modifier.size(artSize),
+            shape = RoundedCornerShape(14.dp),
+        )
+    }
+}
+
+@Composable
 private fun TrackMetadataBlock(
     track: Track,
     isLiked: Boolean,
@@ -722,36 +1050,50 @@ private fun TrackMetadataBlock(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier,
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Text(
                 text = track.name,
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    lineHeight = 26.sp,
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(4.dp))
             val firstArtistId = track.artists.firstOrNull()?.id.orEmpty()
             Text(
                 text = track.artistLine,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    lineHeight = 21.sp,
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clickable(enabled = firstArtistId.isNotEmpty()) {
-                    onOpenArtist(firstArtistId)
-                },
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(enabled = firstArtistId.isNotEmpty()) {
+                        onOpenArtist(firstArtistId)
+                    }
+                    .padding(vertical = 2.dp),
             )
         }
         if (canLike && track.id.startsWith("spotify:track:")) {
-            IconButton(onClick = onToggleLike) {
+            Spacer(Modifier.width(8.dp))
+            IconButton(
+                onClick = onToggleLike,
+                modifier = Modifier.size(48.dp),
+            ) {
                 Icon(
                     imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = null,
                     tint = if (isLiked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(26.dp),
                 )
             }
         }
@@ -778,6 +1120,8 @@ private fun PlayerControlsSection(
     onOpenCredits: () -> Unit,
     onCycleSpeed: () -> Unit,
     onTogglePrivateSession: () -> Unit,
+    djActive: Boolean = false,
+    onOpenAiDj: () -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         StraightSeekBar(
@@ -861,86 +1205,233 @@ private fun PlayerControlsSection(
             }
         }
         Spacer(Modifier.height(10.dp))
-        // Phase 2 DSP & Output Quick Strip
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onOpenAudioStudio) {
-                Icon(
-                    imageVector = Icons.Rounded.Equalizer,
-                    contentDescription = stringResource(R.string.audio_studio_title),
-                    tint = if (hasActiveDsp) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (kotlin.math.abs(state.playbackSpeed - 1f) > 0.02f) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                } else {
-                    Color.Transparent
-                },
-                modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onCycleSpeed),
+        // Phase 2 DSP & Output Quick Strip + Interactive AI DJ button (horizontally adaptive, >=44dp touch targets)
+        PlayerQuickActionsDock(
+            djActive = djActive,
+            hasActiveDsp = hasActiveDsp,
+            playbackSpeed = state.playbackSpeed,
+            videoModeEnabled = videoModeEnabled,
+            privateSession = privateSession,
+            onOpenAiDj = onOpenAiDj,
+            onOpenAudioStudio = onOpenAudioStudio,
+            onCycleSpeed = onCycleSpeed,
+            onOpenOutputPicker = onOpenOutputPicker,
+            onToggleVideo = onToggleVideo,
+            onOpenVisualizer = onOpenVisualizer,
+            onOpenCredits = onOpenCredits,
+            onTogglePrivateSession = onTogglePrivateSession,
+        )
+    }
+}
+
+@Composable
+private fun PlayerQuickActionsDock(
+    djActive: Boolean,
+    hasActiveDsp: Boolean,
+    playbackSpeed: Float,
+    videoModeEnabled: Boolean,
+    privateSession: Boolean,
+    onOpenAiDj: () -> Unit,
+    onOpenAudioStudio: () -> Unit,
+    onCycleSpeed: () -> Unit,
+    onOpenOutputPicker: () -> Unit,
+    onToggleVideo: (() -> Unit)?,
+    onOpenVisualizer: () -> Unit,
+    onOpenCredits: () -> Unit,
+    onTogglePrivateSession: () -> Unit,
+) {
+    val scrollState = rememberScrollState()
+    val fadeColor = MaterialTheme.colorScheme.background
+    val speedActive = kotlin.math.abs(playbackSpeed - 1f) > 0.02f
+    val speedText = if (playbackSpeed % 1f == 0f) {
+        "${playbackSpeed.toInt()}x"
+    } else {
+        "%.2f".format(Locale.US, playbackSpeed).trimEnd('0').trimEnd('.') + "x"
+    }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(scrollState)
+                    .widthIn(min = maxWidth)
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                    onClick = onOpenAiDj,
+                    shape = RoundedCornerShape(22.dp),
+                    color = if (djActive) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
+                    },
+                    border = if (djActive) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.heightIn(min = 42.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Speed,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = if (kotlin.math.abs(state.playbackSpeed - 1f) > 0.02f) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = if (state.playbackSpeed % 1f == 0f) "${state.playbackSpeed.toInt()}x"
-                        else "%.2fx".format(Locale.US, state.playbackSpeed).trimEnd('0').trimEnd('.') + "x",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (kotlin.math.abs(state.playbackSpeed - 1f) > 0.02f) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = stringResource(R.string.ai_dj_title),
+                            modifier = Modifier.size(17.dp),
+                            tint = if (djActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = stringResource(R.string.ai_dj_btn_short),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                letterSpacing = 0.3.sp,
+                            ),
+                            color = if (djActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
-            }
-            IconButton(onClick = onOpenOutputPicker) {
-                Icon(
-                    imageVector = Icons.Rounded.Speaker,
+
+                QuickDockIconButton(
+                    icon = Icons.Rounded.Equalizer,
+                    contentDescription = stringResource(R.string.audio_studio_title),
+                    active = hasActiveDsp,
+                    onClick = onOpenAudioStudio,
+                )
+
+                Surface(
+                    onClick = onCycleSpeed,
+                    shape = RoundedCornerShape(22.dp),
+                    color = if (speedActive) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f)
+                    },
+                    modifier = Modifier.heightIn(min = 42.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Speed,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = if (speedActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = speedText,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                letterSpacing = 0.2.sp,
+                            ),
+                            color = if (speedActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                QuickDockIconButton(
+                    icon = Icons.Rounded.Speaker,
                     contentDescription = stringResource(R.string.output_picker_title),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    active = false,
+                    onClick = onOpenOutputPicker,
                 )
-            }
-            if (onToggleVideo != null) {
-                IconButton(onClick = onToggleVideo) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicVideo,
+
+                if (onToggleVideo != null) {
+                    QuickDockIconButton(
+                        icon = Icons.Rounded.MusicVideo,
                         contentDescription = stringResource(R.string.video_mode),
-                        tint = if (videoModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        active = videoModeEnabled,
+                        onClick = onToggleVideo,
                     )
                 }
-            }
-            IconButton(onClick = onOpenVisualizer) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoGraph,
+
+                QuickDockIconButton(
+                    icon = Icons.Rounded.AutoGraph,
                     contentDescription = stringResource(R.string.visualizer_title),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    active = false,
+                    onClick = onOpenVisualizer,
                 )
-            }
-            IconButton(onClick = onOpenCredits) {
-                Icon(
-                    imageVector = Icons.Rounded.Info,
+
+                QuickDockIconButton(
+                    icon = Icons.Rounded.Info,
                     contentDescription = stringResource(R.string.credits_and_facts_title),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    active = false,
+                    onClick = onOpenCredits,
                 )
-            }
-            IconButton(onClick = onTogglePrivateSession) {
-                Icon(
-                    imageVector = Icons.Rounded.VisibilityOff,
+
+                QuickDockIconButton(
+                    icon = Icons.Rounded.VisibilityOff,
                     contentDescription = stringResource(R.string.private_session),
-                    tint = if (privateSession) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    active = privateSession,
+                    onClick = onTogglePrivateSession,
                 )
             }
+        }
+        if (scrollState.canScrollBackward) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(18.dp)
+                    .height(48.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(fadeColor.copy(alpha = 0.9f), Color.Transparent),
+                        ),
+                    ),
+            )
+        }
+        if (scrollState.canScrollForward) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(18.dp)
+                    .height(48.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, fadeColor.copy(alpha = 0.9f)),
+                        ),
+                    ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickDockIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (active) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+        } else {
+            Color.Transparent
+        },
+        modifier = Modifier.size(44.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
@@ -970,7 +1461,7 @@ private fun StraightSeekBar(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .height(32.dp)
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(durationMs) {
                 detectTapGestures { offset ->
@@ -1455,36 +1946,97 @@ private fun QueuePane(
     }
 }
 
-private fun buildQualityBadge(state: PlaybackUiState, outputName: String, cachedLabel: String): String {
-    val parts = mutableListOf<String>()
+internal data class QualityBadgeSpec(
+    val source: String = "",
+    val codec: String = "",
+    val bitrateKbps: Int = 0,
+    val sampleRate: String = "",
+    val cachedLabel: String = "",
+) {
+    val isEmpty: Boolean
+        get() = source.isEmpty() && codec.isEmpty() && sampleRate.isEmpty() && cachedLabel.isEmpty()
+
+    private fun codecSpec(compact: Boolean): String = when {
+        codec.isEmpty() -> ""
+        bitrateKbps > 0 && compact -> "$codec ${bitrateKbps}k"
+        bitrateKbps > 0 -> "$codec $bitrateKbps kbps"
+        else -> codec
+    }
+
+    fun fullSingleLine(): String = listOfNotNull(
+        source.takeIf { it.isNotEmpty() },
+        codecSpec(compact = false).takeIf { it.isNotEmpty() },
+        sampleRate.takeIf { it.isNotEmpty() },
+        cachedLabel.takeIf { it.isNotEmpty() },
+    ).joinToString(" • ")
+
+    fun compactSingleLine(): String = listOfNotNull(
+        source.takeIf { it.isNotEmpty() },
+        codecSpec(compact = true).takeIf { it.isNotEmpty() },
+        sampleRate.takeIf { it.isNotEmpty() },
+        cachedLabel.takeIf { it.isNotEmpty() },
+    ).joinToString(" • ")
+
+    fun twoLineSplit(compactCodec: Boolean = false): Pair<String, String> {
+        val line1 = listOfNotNull(
+            source.takeIf { it.isNotEmpty() },
+            codecSpec(compact = compactCodec).takeIf { it.isNotEmpty() },
+        ).joinToString(" • ")
+        val line2 = listOfNotNull(
+            sampleRate.takeIf { it.isNotEmpty() },
+            cachedLabel.takeIf { it.isNotEmpty() },
+        ).joinToString(" • ")
+        return when {
+            line1.isNotEmpty() && line2.isNotEmpty() -> line1 to line2
+            line1.isNotEmpty() -> line1 to ""
+            else -> line2 to ""
+        }
+    }
+}
+
+internal fun computeSquareArtworkSize(
+    maxWidthDp: Float,
+    maxHeightDp: Float,
+    capDp: Float = 360f,
+): Float = minOf(maxWidthDp, maxHeightDp, capDp).coerceAtLeast(0f)
+
+internal fun computeAspectFitSize(
+    maxWidthDp: Float,
+    maxHeightDp: Float,
+    aspectRatio: Float,
+): Pair<Float, Float> {
+    val safeW = maxWidthDp.coerceAtLeast(0f)
+    val safeH = maxHeightDp.coerceAtLeast(0f)
+    if (safeW <= 0f || safeH <= 0f || aspectRatio <= 0f) return 0f to 0f
+    val targetW = minOf(safeW, safeH * aspectRatio)
+    val targetH = minOf(safeH, targetW / aspectRatio)
+    return targetW to targetH
+}
+
+internal fun buildQualityBadgeSpec(state: PlaybackUiState, cachedLabel: String): QualityBadgeSpec {
     val live = state.liveFormat
     val stream = state.streamInfo
-    when {
-        stream?.source == "soundcloud_preview" -> parts.add("SoundCloud 30s")
-        stream?.source == "soundcloud" || state.currentTrack?.isSoundCloud == true -> parts.add("SoundCloud")
-        stream?.source == "local" || state.currentTrack?.isLocal == true -> parts.add("Local")
-        state.currentMatch?.sourceId == "youtube" || state.currentTrack?.isRegularYouTube == true -> parts.add("YouTube")
-        state.currentMatch?.sourceId == "ytmusic" -> parts.add("YT Music")
+    val source = when {
+        stream?.source == "soundcloud_preview" -> "SC 30s"
+        stream?.source == "soundcloud" || state.currentTrack?.isSoundCloud == true -> "SoundCloud"
+        stream?.source == "local" || state.currentTrack?.isLocal == true -> "Local"
+        state.currentMatch?.sourceId == "youtube" || state.currentTrack?.isRegularYouTube == true -> "YouTube"
+        state.currentMatch?.sourceId == "ytmusic" -> "YT Music"
+        else -> ""
     }
     val codec = when {
         live.codec.isNotEmpty() -> live.codec
         stream != null && stream.codec.contains("opus", ignoreCase = true) -> "OPUS"
         stream != null && stream.codec.contains("mp4a", ignoreCase = true) -> "AAC"
-        stream != null -> stream.codec.uppercase(java.util.Locale.ROOT)
+        stream != null -> stream.codec.uppercase(Locale.ROOT)
         else -> ""
     }
     val kbps = stream?.bitrateKbps?.takeIf { it > 0 } ?: live.bitrateKbps
-    if (codec.isNotEmpty()) {
-        parts.add(if (kbps > 0) "$codec $kbps kbps" else codec)
-    }
-    if (live.sampleRateLabel.isNotEmpty()) {
-        parts.add(live.sampleRateLabel)
-    }
-    if (outputName.isNotEmpty()) {
-        parts.add(outputName)
-    }
-    if (state.isCached) {
-        parts.add(cachedLabel)
-    }
-    return parts.joinToString(" • ")
+    return QualityBadgeSpec(
+        source = source,
+        codec = codec,
+        bitrateKbps = kbps,
+        sampleRate = live.sampleRateLabel,
+        cachedLabel = if (state.isCached) cachedLabel else "",
+    )
 }

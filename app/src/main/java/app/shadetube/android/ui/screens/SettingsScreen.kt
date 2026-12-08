@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.shadetube.android.AppContainer
 import app.shadetube.android.R
+import app.shadetube.android.core.AiDjCommentaryMode
+import app.shadetube.android.core.AiDjProviderMode
 import app.shadetube.android.core.AltSourceMode
 import app.shadetube.android.core.AppLanguage
 import app.shadetube.android.core.CatalogPreference
@@ -123,6 +125,18 @@ fun SettingsScreen(
     var testingSoundCloud by remember { mutableStateOf(false) }
     var soundCloudTestResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     val scCredsSavedMsg = stringResource(R.string.sc_creds_saved)
+
+    // AI DJ settings state (API key encrypted in Android Keystore)
+    val djApiKeyState = rememberTextFieldState(initialText = container.aiDj.getApiKey())
+    var djModelText by remember(settings.aiDjCustomModel) { mutableStateOf(settings.aiDjCustomModel) }
+    var djBaseUrlText by remember(settings.aiDjCustomBaseUrl) { mutableStateOf(settings.aiDjCustomBaseUrl) }
+    var testingDjProvider by remember { mutableStateOf(false) }
+    var djTestResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val djVoices by container.aiDjVoiceHost.availableVoices.collectAsState()
+    val djConfigSavedMsg = stringResource(R.string.ai_dj_config_saved)
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        container.aiDjVoiceHost.warmUp()
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -445,6 +459,194 @@ fun SettingsScreen(
                         onClick = { scope.launch { container.settings.setAltSourceCustomUrl(customAltUrl) } },
                     ) {
                         Text(stringResource(R.string.apply))
+                    }
+                }
+            }
+        }
+
+        // AI DJ (Voice commentary, block cadence, AutoMix & Local/LLM provider)
+        item {
+            SettingsCard(title = stringResource(R.string.ai_dj_settings_title)) {
+                Text(stringResource(R.string.ai_dj_commentary_mode), style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        AiDjCommentaryMode.VOICE_AND_TEXT to R.string.ai_dj_mode_voice_text,
+                        AiDjCommentaryMode.TEXT_ONLY to R.string.ai_dj_mode_text_only,
+                        AiDjCommentaryMode.MUSIC_ONLY to R.string.ai_dj_mode_music_only,
+                    ).forEach { (mode, res) ->
+                        FilterChip(
+                            selected = settings.aiDjCommentaryMode == mode,
+                            onClick = { scope.launch { container.settings.setAiDjCommentaryMode(mode) } },
+                            label = { Text(stringResource(res)) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.ai_dj_block_freq), style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(3, 4, 5, 6, 8).forEach { len ->
+                        FilterChip(
+                            selected = settings.aiDjBlockLength == len,
+                            onClick = { scope.launch { container.settings.setAiDjBlockLength(len) } },
+                            label = { Text("$len") },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.ai_dj_automix_toggle),
+                    subtitle = stringResource(R.string.ai_dj_automix_desc),
+                    checked = settings.aiDjAutoMixEnabled,
+                    onCheckedChange = { scope.launch { container.settings.setAiDjAutoMixEnabled(it) } },
+                )
+                if (settings.aiDjCommentaryMode == AiDjCommentaryMode.VOICE_AND_TEXT) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(R.string.ai_dj_voice_speed), style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0.9f to "0.9x", 1.05f to "1.05x", 1.2f to "1.2x").forEach { (spd, lbl) ->
+                            FilterChip(
+                                selected = kotlin.math.abs(settings.aiDjVoiceSpeed - spd) < 0.04f,
+                                onClick = { scope.launch { container.settings.setAiDjVoiceSpeed(spd) } },
+                                label = { Text(lbl) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(R.string.ai_dj_voice_select), style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = settings.aiDjVoiceName.isBlank(),
+                            onClick = { scope.launch { container.settings.setAiDjVoiceName("") } },
+                            label = { Text(stringResource(R.string.ai_dj_voice_default)) },
+                        )
+                        djVoices.take(6).forEach { voice ->
+                            FilterChip(
+                                selected = settings.aiDjVoiceName == voice.name,
+                                onClick = { scope.launch { container.settings.setAiDjVoiceName(voice.name) } },
+                                label = { Text(voice.label) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val isRu = java.util.Locale.getDefault().language.equals("ru", ignoreCase = true)
+                            val sample = if (isRu) {
+                                "Привет! В эфире ИИ Диджей ShadeTube. Переходим к новому музыкальному блоку."
+                            } else {
+                                "Hey, this is your ShadeTube AI DJ. Rolling right into the next vibe."
+                            }
+                            container.aiDjVoiceHost.speak(
+                                text = sample,
+                                isRussian = isRu,
+                                preferredVoiceName = settings.aiDjVoiceName,
+                                speechRate = settings.aiDjVoiceSpeed,
+                            )
+                        },
+                    ) {
+                        Text(stringResource(R.string.ai_dj_test_voice))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.ai_dj_provider_label), style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        AiDjProviderMode.LOCAL to R.string.ai_dj_provider_local,
+                        AiDjProviderMode.GEMINI to R.string.ai_dj_provider_gemini,
+                        AiDjProviderMode.OPENAI_COMPAT to R.string.ai_dj_provider_openai,
+                    ).forEach { (pMode, res) ->
+                        FilterChip(
+                            selected = settings.aiDjProviderMode == pMode,
+                            onClick = {
+                                djTestResult = null
+                                scope.launch { container.settings.setAiDjProviderMode(pMode) }
+                            },
+                            label = { Text(stringResource(res)) },
+                        )
+                    }
+                }
+                if (settings.aiDjProviderMode != AiDjProviderMode.LOCAL) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedSecureTextField(
+                        state = djApiKeyState,
+                        label = { Text(stringResource(R.string.ai_dj_api_key_label)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = djModelText,
+                        onValueChange = { djModelText = it },
+                        label = { Text(stringResource(R.string.ai_dj_model_label)) },
+                        placeholder = {
+                            Text(if (settings.aiDjProviderMode == AiDjProviderMode.GEMINI) "gemini-2.5-flash" else "gpt-4o-mini")
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (settings.aiDjProviderMode == AiDjProviderMode.OPENAI_COMPAT) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = djBaseUrlText,
+                            onValueChange = { djBaseUrlText = it },
+                            label = { Text(stringResource(R.string.ai_dj_baseurl_label)) },
+                            placeholder = { Text("https://api.openai.com/v1") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                container.aiDj.saveApiKey(djApiKeyState.text.toString())
+                                scope.launch {
+                                    container.settings.setAiDjCustomEndpoint(djModelText, djBaseUrlText)
+                                    snackbarHostState.showSnackbar(djConfigSavedMsg)
+                                }
+                            },
+                        ) {
+                            Text(stringResource(R.string.ai_dj_save_key))
+                        }
+                        OutlinedButton(
+                            enabled = !testingDjProvider,
+                            onClick = {
+                                container.aiDj.saveApiKey(djApiKeyState.text.toString())
+                                testingDjProvider = true
+                                djTestResult = null
+                                scope.launch {
+                                    container.settings.setAiDjCustomEndpoint(djModelText, djBaseUrlText)
+                                    val isRu = java.util.Locale.getDefault().language.equals("ru", ignoreCase = true)
+                                    djTestResult = container.aiDj.testProviderConnection(
+                                        providerMode = settings.aiDjProviderMode,
+                                        customModel = djModelText,
+                                        customBaseUrl = djBaseUrlText,
+                                        isRussian = isRu,
+                                    )
+                                    testingDjProvider = false
+                                }
+                            },
+                        ) {
+                            if (testingDjProvider) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(stringResource(R.string.ai_dj_test_provider))
+                        }
+                    }
+                    djTestResult?.let { (ok, msg) ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
             }

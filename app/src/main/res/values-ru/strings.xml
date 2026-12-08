@@ -197,7 +197,7 @@
     <string name="cache_used">Занято: %1$s</string>
     <string name="cache_cleared">Кэш очищен</string>
     <string name="settings_about">О приложении</string>
-    <string name="settings_version">ShadeTube Android v0.16.3 (BSD-4-Clause)</string>
+    <string name="settings_version">ShadeTube Android v0.16.4 (BSD-4-Clause)</string>
     <string name="settings_github">Исходный проект на GitHub</string>
 
     <!-- Фаза 2: Аудиодвижок, DSP, AutoEq и умное воспроизведение -->
@@ -484,4 +484,46 @@
     <string name="playback_diag_clear">Очистить</string>
     <string name="track_source_error_badge">Сбой</string>
     <string name="track_pick_source_cd">Выбрать другой источник</string>
+
+    <!-- Интерактивный ИИ Диджей -->
+    <string name="ai_dj_on_air">ИИ ДИДЖЕЙ В ЭФИРЕ</string>
+    <string name="ai_dj_speaking">ДИДЖЕЙ ГОВОРИТ</string>
+    <string name="ai_dj_btn_short">DJ</string>
+    <string name="ai_dj_home_cta">Запустить интерактивный эфир ИИ Диджея</string>
+    <string name="ai_dj_steer_next_vibe">Смени вайб / следующий блок</string>
+    <string name="ai_dj_steer_more_like">Больше похожего</string>
+    <string name="ai_dj_steer_energy_up">Добавить энергии</string>
+    <string name="ai_dj_steer_energy_down">Убавить энергии</string>
+    <string name="ai_dj_prompt_example">Например: мрачное 125 BPM без вокала…</string>
+    <string name="ai_dj_send_prompt">Применить</string>
+    <string name="ai_dj_voice_input_cd">Голосовой запрос</string>
+    <string name="ai_dj_voice_unavailable">Голосовой ввод недоступен на этом устройстве</string>
+    <string name="ai_dj_skip_intro">Пропустить голос</string>
+    <string name="ai_dj_stop">Завершить DJ</string>
+    <string name="ai_dj_save_playlist">Сохранить сет как плейлист</string>
+    <string name="ai_dj_saved_msg">Сет сохранён: %1$s</string>
+    <string name="ai_dj_block_label">Блок #%1$s • %2$s</string>
+    <string name="ai_dj_up_next_block">Далее: %1$s</string>
+    <string name="ai_dj_settings_title">ИИ Диджей</string>
+    <string name="ai_dj_commentary_mode">Реплики ведущего</string>
+    <string name="ai_dj_mode_voice_text">Голос + текст</string>
+    <string name="ai_dj_mode_text_only">Только текст</string>
+    <string name="ai_dj_mode_music_only">Только музыка</string>
+    <string name="ai_dj_block_freq">Частота смены блоков (треков в блоке)</string>
+    <string name="ai_dj_automix_toggle">AutoMix и Smart Reorder в эфире</string>
+    <string name="ai_dj_automix_desc">Гармоничный порядок треков и плавные переходы между ними</string>
+    <string name="ai_dj_voice_speed">Скорость речи ведущего</string>
+    <string name="ai_dj_voice_select">Голос системного TTS</string>
+    <string name="ai_dj_voice_default">Системный по умолчанию</string>
+    <string name="ai_dj_test_voice">Проверить голос</string>
+    <string name="ai_dj_provider_label">Режим подбора и реплик</string>
+    <string name="ai_dj_provider_local">Локальный (офлайн)</string>
+    <string name="ai_dj_provider_gemini">Gemini API</string>
+    <string name="ai_dj_provider_openai">OpenAI-совместимый</string>
+    <string name="ai_dj_api_key_label">API-ключ провайдера (Keystore)</string>
+    <string name="ai_dj_model_label">Модель (необязательно)</string>
+    <string name="ai_dj_baseurl_label">Base URL (OpenAI-совместимый)</string>
+    <string name="ai_dj_save_key">Сохранить настройки DJ</string>
+    <string name="ai_dj_test_provider">Проверить провайдера</string>
+    <string name="ai_dj_config_saved">Настройки ИИ Диджея сохранены</string>
 </resources>
